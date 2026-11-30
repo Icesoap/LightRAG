@@ -115,7 +115,6 @@ def _patch_ascii_colors_console_handler() -> None:
 
 _patch_ascii_colors_console_handler()
 
-
 # Global import for pypinyin with startup-time logging
 try:
     import pypinyin
@@ -131,12 +130,12 @@ except ImportError:
 
 
 async def safe_vdb_operation_with_exception(
-    operation: Callable,
-    operation_name: str,
-    entity_name: str = "",
-    max_retries: int = 3,
-    retry_delay: float = 0.2,
-    logger_func: Optional[Callable] = None,
+        operation: Callable,
+        operation_name: str,
+        entity_name: str = "",
+        max_retries: int = 3,
+        retry_delay: float = 0.2,
+        logger_func: Optional[Callable] = None,
 ) -> None:
     """
     Safely execute vector database operations with retry mechanism and exception handling.
@@ -175,7 +174,7 @@ async def safe_vdb_operation_with_exception(
 
 
 def get_env_value(
-    env_key: str, default: any, value_type: type = str, special_none: bool = False
+        env_key: str, default: any, value_type: type = str, special_none: bool = False
 ) -> any:
     """
     Get value from environment variable with type conversion
@@ -304,9 +303,9 @@ class LightragPathFilter(logging.Filter):
 
             # Filter out successful GET/POST requests to filtered paths
             if (
-                (method == "GET" or method == "POST")
-                and (status == 200 or status == 304)
-                and path in self.filtered_paths
+                    (method == "GET" or method == "POST")
+                    and (status == 200 or status == 304)
+                    and path in self.filtered_paths
             ):
                 return False
 
@@ -317,11 +316,11 @@ class LightragPathFilter(logging.Filter):
 
 
 def setup_logger(
-    logger_name: str,
-    level: str = "INFO",
-    add_filter: bool = False,
-    log_file_path: str | None = None,
-    enable_file_logging: bool = True,
+        logger_name: str,
+        level: str = "INFO",
+        add_filter: bool = False,
+        log_file_path: str | None = None,
+        enable_file_logging: bool = True,
 ):
     """Set up a logger with console and optionally file handlers
 
@@ -483,8 +482,8 @@ class EmbeddingFunc:
                 user_provided_dim = kwargs["embedding_dim"]
                 # If user's value differs from class attribute, output warning
                 if (
-                    user_provided_dim is not None
-                    and user_provided_dim != self.embedding_dim
+                        user_provided_dim is not None
+                        and user_provided_dim != self.embedding_dim
                 ):
                     logger.warning(
                         f"Ignoring user-provided embedding_dim={user_provided_dim}, "
@@ -615,13 +614,13 @@ class HealthCheckTimeoutError(Exception):
 
 
 def priority_limit_async_func_call(
-    max_size: int,
-    llm_timeout: float = None,
-    max_execution_timeout: float = None,
-    max_task_duration: float = None,
-    max_queue_size: int = 1000,
-    cleanup_timeout: float = 2.0,
-    queue_name: str = "limit_async",
+        max_size: int,
+        llm_timeout: float = None,
+        max_execution_timeout: float = None,
+        max_task_duration: float = None,
+        max_queue_size: int = 1000,
+        cleanup_timeout: float = 2.0,
+        queue_name: str = "limit_async",
 ):
     """
     Enhanced priority-limited asynchronous function call decorator with robust timeout handling
@@ -655,11 +654,11 @@ def priority_limit_async_func_call(
             nonlocal max_execution_timeout, max_task_duration
             if max_execution_timeout is None:
                 max_execution_timeout = (
-                    llm_timeout * 2
+                        llm_timeout * 2
                 )  # Reserved timeout buffer for low-level retry
             if max_task_duration is None:
                 max_task_duration = (
-                    llm_timeout * 2 + 15
+                        llm_timeout * 2 + 15
                 )  # Reserved timeout buffer for health check phase
 
         queue = asyncio.PriorityQueue(maxsize=max_queue_size)
@@ -707,8 +706,8 @@ def priority_limit_async_func_call(
 
                         # Check if task was cancelled before worker started
                         if (
-                            task_state.cancellation_requested
-                            or task_state.future.cancelled()
+                                task_state.cancellation_requested
+                                or task_state.future.cancelled()
                         ):
                             async with task_states_lock:
                                 task_states.pop(task_id, None)
@@ -784,10 +783,10 @@ def priority_limit_async_func_call(
                             for task_id, task_state in list(task_states.items()):
                                 # Only check tasks that have started execution
                                 if (
-                                    task_state.worker_started
-                                    and task_state.execution_start_time is not None
-                                    and current_time - task_state.execution_start_time
-                                    > max_task_duration
+                                        task_state.worker_started
+                                        and task_state.execution_start_time is not None
+                                        and current_time - task_state.execution_start_time
+                                        > max_task_duration
                                 ):
                                     stuck_tasks.append(
                                         (
@@ -942,7 +941,7 @@ def priority_limit_async_func_call(
 
         @wraps(func)
         async def wait_func(
-            *args, _priority=10, _timeout=None, _queue_timeout=None, **kwargs
+                *args, _priority=10, _timeout=None, _queue_timeout=None, **kwargs
         ):
             """
             Execute function with enhanced priority-based concurrency control and timeout handling
@@ -1029,9 +1028,9 @@ def priority_limit_async_func_call(
                     # Wait for worker cleanup with timeout
                     cleanup_start = asyncio.get_event_loop().time()
                     while (
-                        task_id in task_states
-                        and asyncio.get_event_loop().time() - cleanup_start
-                        < cleanup_timeout
+                            task_id in task_states
+                            and asyncio.get_event_loop().time() - cleanup_start
+                            < cleanup_timeout
                     ):
                         await asyncio.sleep(0.1)
 
@@ -1349,10 +1348,10 @@ def is_float_regex(value: str) -> bool:
 
 
 def truncate_list_by_token_size(
-    list_data: list[Any],
-    key: Callable[[Any], str],
-    max_token_size: int,
-    tokenizer: Tokenizer,
+        list_data: list[Any],
+        key: Callable[[Any], str],
+        max_token_size: int,
+        tokenizer: Tokenizer,
 ) -> list[int]:
     """Truncate a list of data by token size"""
     if max_token_size <= 0:
@@ -1382,12 +1381,13 @@ def cosine_similarity(v1, v2):
     norm2 = np.linalg.norm(v2)
     return dot_product / (norm1 * norm2)
 
+
 async def handle_cache(
-    hashing_kv,
-    args_hash,
-    prompt,
-    mode="default",
-    cache_type="unknown",
+        hashing_kv,
+        args_hash,
+        prompt,
+        mode="default",
+        cache_type="unknown",
 ) -> tuple[str, int] | None:
     """Generic cache handling function with flattened cache keys
 
@@ -1531,12 +1531,12 @@ def always_get_an_event_loop() -> asyncio.AbstractEventLoop:
 
 
 async def aexport_data(
-    chunk_entity_relation_graph,
-    entities_vdb,
-    relationships_vdb,
-    output_path: str,
-    file_format: str = "csv",
-    include_vector_data: bool = False,
+        chunk_entity_relation_graph,
+        entities_vdb,
+        relationships_vdb,
+        output_path: str,
+        file_format: str = "csv",
+        include_vector_data: bool = False,
 ) -> None:
     """
     Asynchronously exports all entities, relations, and relationships to various formats.
@@ -1834,12 +1834,12 @@ async def aexport_data(
 
 
 def export_data(
-    chunk_entity_relation_graph,
-    entities_vdb,
-    relationships_vdb,
-    output_path: str,
-    file_format: str = "csv",
-    include_vector_data: bool = False,
+        chunk_entity_relation_graph,
+        entities_vdb,
+        relationships_vdb,
+        output_path: str,
+        file_format: str = "csv",
+        include_vector_data: bool = False,
 ) -> None:
     """
     Synchronously exports all entities, relations, and relationships to various formats.
@@ -1894,10 +1894,10 @@ def lazy_external_import(module_name: str, class_name: str) -> Callable[..., Any
 
 
 async def update_chunk_cache_list(
-    chunk_id: str,
-    text_chunks_storage: "BaseKVStorage",
-    cache_keys: list[str],
-    cache_scenario: str = "batch_update",
+        chunk_id: str,
+        text_chunks_storage: "BaseKVStorage",
+        cache_keys: list[str],
+        cache_scenario: str = "batch_update",
 ) -> None:
     """Update chunk's llm_cache_list with the given cache keys
 
@@ -1944,15 +1944,15 @@ def remove_think_tags(text: str) -> str:
 
 
 async def use_llm_func_with_cache(
-    user_prompt: str,
-    use_llm_func: callable,
-    llm_response_cache: "BaseKVStorage | None" = None,
-    system_prompt: str | None = None,
-    max_tokens: int = None,
-    history_messages: list[dict[str, str]] = None,
-    cache_type: str = "extract",
-    chunk_id: str | None = None,
-    cache_keys_collector: list = None,
+        user_prompt: str,
+        use_llm_func: callable,
+        llm_response_cache: "BaseKVStorage | None" = None,
+        system_prompt: str | None = None,
+        max_tokens: int = None,
+        history_messages: list[dict[str, str]] = None,
+        cache_type: str = "extract",
+        chunk_id: str | None = None,
+        cache_keys_collector: list = None,
 ) -> tuple[str, int]:
     """Call LLM function with cache support and text sanitization
 
@@ -2102,7 +2102,7 @@ def get_content_summary(content: str, max_length: int = 250) -> str:
 
 
 def sanitize_and_normalize_extracted_text(
-    input_text: str, remove_inner_quotes=False
+        input_text: str, remove_inner_quotes=False
 ) -> str:
     """Santitize and normalize extracted text
     Args:
@@ -2317,9 +2317,9 @@ def check_storage_env_vars(storage_name: str) -> None:
 
 
 def pick_by_weighted_polling(
-    entities_or_relations: list[dict],
-    max_related_chunks: int,
-    min_related_chunks: int = 1,
+        entities_or_relations: list[dict],
+        max_related_chunks: int,
+        min_related_chunks: int = 1,
 ) -> list[str]:
     """
     Linear gradient weighted polling algorithm for text chunk selection.
@@ -2350,7 +2350,7 @@ def pick_by_weighted_polling(
         # Linear interpolation: from max_related_chunks to min_related_chunks
         ratio = i / (n - 1) if n > 1 else 0
         expected = max_related_chunks - ratio * (
-            max_related_chunks - min_related_chunks
+                max_related_chunks - min_related_chunks
         )
         expected_counts.append(int(round(expected)))
 
@@ -2397,13 +2397,13 @@ def pick_by_weighted_polling(
 
 
 async def pick_by_vector_similarity(
-    query: str,
-    text_chunks_storage: "BaseKVStorage",
-    chunks_vdb: "BaseVectorStorage",
-    num_of_chunks: int,
-    entity_info: list[dict[str, Any]],
-    embedding_func: callable,
-    query_embedding=None,
+        query: str,
+        text_chunks_storage: "BaseKVStorage",
+        chunks_vdb: "BaseVectorStorage",
+        num_of_chunks: int,
+        entity_info: list[dict[str, Any]],
+        embedding_func: callable,
+        query_embedding=None,
 ) -> list[str]:
     """
     Vector similarity-based text chunk selection algorithm.
@@ -2577,11 +2577,11 @@ class TokenTracker:
 
 
 async def apply_rerank_if_enabled(
-    query: str,
-    retrieved_docs: list[dict],
-    global_config: dict,
-    enable_rerank: bool = True,
-    top_n: int = None,
+        query: str,
+        retrieved_docs: list[dict],
+        global_config: dict,
+        enable_rerank: bool = True,
+        top_n: int = None,
 ) -> list[dict]:
     """
     Apply reranking to retrieved documents if rerank is enabled.
@@ -2612,11 +2612,11 @@ async def apply_rerank_if_enabled(
         for doc in retrieved_docs:
             # Try multiple possible content fields
             content = (
-                doc.get("content")
-                or doc.get("text")
-                or doc.get("chunk_content")
-                or doc.get("document")
-                or str(doc)
+                    doc.get("content")
+                    or doc.get("text")
+                    or doc.get("chunk_content")
+                    or doc.get("document")
+                    or str(doc)
             )
             document_texts.append(content)
 
@@ -2666,12 +2666,12 @@ async def apply_rerank_if_enabled(
 
 
 async def process_chunks_unified(
-    query: str,
-    unique_chunks: list[dict],
-    query_param: "QueryParam",
-    global_config: dict,
-    source_type: str = "mixed",
-    chunk_token_limit: int = None,  # Add parameter for dynamic token limit
+        query: str,
+        unique_chunks: list[dict],
+        query_param: "QueryParam",
+        global_config: dict,
+        source_type: str = "mixed",
+        chunk_token_limit: int = None,  # Add parameter for dynamic token limit
 ) -> list[dict]:
     """
     Unified processing for text chunks: deduplication, chunk_top_k limiting, reranking, and token truncation.
@@ -2793,7 +2793,7 @@ def normalize_source_ids_limit_method(method: str | None) -> str:
 
 
 def merge_source_ids(
-    existing_ids: Iterable[str] | None, new_ids: Iterable[str] | None
+        existing_ids: Iterable[str] | None, new_ids: Iterable[str] | None
 ) -> list[str]:
     """Merge two iterables of source IDs while preserving order and removing duplicates."""
 
@@ -2814,11 +2814,11 @@ def merge_source_ids(
 
 
 def apply_source_ids_limit(
-    source_ids: Sequence[str],
-    limit: int,
-    method: str,
-    *,
-    identifier: str | None = None,
+        source_ids: Sequence[str],
+        limit: int,
+        method: str,
+        *,
+        identifier: str | None = None,
 ) -> list[str]:
     """Apply a limit strategy to a sequence of source IDs."""
 
@@ -2849,9 +2849,9 @@ def apply_source_ids_limit(
 
 
 def compute_incremental_chunk_ids(
-    existing_full_chunk_ids: list[str],
-    old_chunk_ids: list[str],
-    new_chunk_ids: list[str],
+        existing_full_chunk_ids: list[str],
+        old_chunk_ids: list[str],
+        new_chunk_ids: list[str],
 ) -> list[str]:
     """
     Compute incrementally updated chunk IDs based on changes.
@@ -2895,8 +2895,8 @@ def compute_incremental_chunk_ids(
 
 
 def subtract_source_ids(
-    source_ids: Iterable[str],
-    ids_to_remove: Collection[str],
+        source_ids: Iterable[str],
+        ids_to_remove: Collection[str],
 ) -> list[str]:
     """Remove a collection of IDs from an ordered iterable while preserving order."""
 
@@ -2969,7 +2969,7 @@ def get_pinyin_sort_key(text: str) -> str:
 
 
 def fix_tuple_delimiter_corruption(
-    record: str, delimiter_core: str, tuple_delimiter: str
+        record: str, delimiter_core: str, tuple_delimiter: str
 ) -> str:
     """
     Fix various forms of tuple_delimiter corruption from LLM output.
@@ -3129,13 +3129,13 @@ def create_prefixed_exception(original_exception: Exception, prefix: str) -> Exc
 
 
 def convert_to_user_format(
-    entities_context: list[dict],
-    relations_context: list[dict],
-    chunks: list[dict],
-    references: list[dict],
-    query_mode: str,
-    entity_id_to_original: dict = None,
-    relation_id_to_original: dict = None,
+        entities_context: list[dict],
+        relations_context: list[dict],
+        chunks: list[dict],
+        references: list[dict],
+        query_mode: str,
+        entity_id_to_original: dict = None,
+        relation_id_to_original: dict = None,
 ) -> dict[str, Any]:
     """Convert internal data format to user-friendly format using original database data"""
 
@@ -3253,7 +3253,7 @@ def convert_to_user_format(
 
 
 def generate_reference_list_from_chunks(
-    chunks: list[dict],
+        chunks: list[dict],
 ) -> tuple[list[dict], list[dict]]:
     """
     Generate reference list from chunks, prioritizing by occurrence frequency.
@@ -3316,3 +3316,17 @@ def generate_reference_list_from_chunks(
         reference_list.append({"reference_id": str(i + 1), "file_path": file_path})
 
     return reference_list, updated_chunks
+
+
+import jieba
+
+
+def filter_stop_words(text, top_k=5):
+    """
+    yq 添加的方法 过滤掉停用词
+    """
+    words = jieba.lcut(text)
+    # 过滤停用词（自己加）
+    stop_words = {"的", "了", "是", "在", "我", "有", "和", "就", "都"}
+    words = [w for w in words if w not in stop_words and len(w) > 1]
+    return words[:top_k]

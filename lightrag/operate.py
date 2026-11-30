@@ -8,6 +8,7 @@ import json_repair
 from typing import Any, AsyncIterator, overload, Literal
 from collections import Counter, defaultdict
 
+from lightrag import utils
 from lightrag.exceptions import (
     PipelineCancelledException,
     ChunkTokenLimitExceededError,
@@ -76,7 +77,7 @@ load_dotenv(dotenv_path=Path(__file__).resolve().parent / "..env", override=Fals
 
 
 def _truncate_entity_identifier(
-    identifier: str, limit: int, chunk_key: str, identifier_role: str
+        identifier: str, limit: int, chunk_key: str, identifier_role: str
 ) -> str:
     """Truncate entity identifiers that exceed the configured length limit."""
 
@@ -97,12 +98,12 @@ def _truncate_entity_identifier(
 
 
 def chunking_by_token_size(
-    tokenizer: Tokenizer,
-    content: str,
-    split_by_character: str | None = None,
-    split_by_character_only: bool = False,
-    chunk_overlap_token_size: int = 100,
-    chunk_token_size: int = 1200,
+        tokenizer: Tokenizer,
+        content: str,
+        split_by_character: str | None = None,
+        split_by_character_only: bool = False,
+        chunk_overlap_token_size: int = 100,
+        chunk_token_size: int = 1200,
 ) -> list[dict[str, Any]]:
     tokens = tokenizer.encode(content)
     results: list[dict[str, Any]] = []
@@ -129,10 +130,10 @@ def chunking_by_token_size(
                 _tokens = tokenizer.encode(chunk)
                 if len(_tokens) > chunk_token_size:
                     for start in range(
-                        0, len(_tokens), chunk_token_size - chunk_overlap_token_size
+                            0, len(_tokens), chunk_token_size - chunk_overlap_token_size
                     ):
                         chunk_content = tokenizer.decode(
-                            _tokens[start : start + chunk_token_size]
+                            _tokens[start: start + chunk_token_size]
                         )
                         new_chunks.append(
                             (min(chunk_token_size, len(_tokens) - start), chunk_content)
@@ -149,9 +150,9 @@ def chunking_by_token_size(
             )
     else:
         for index, start in enumerate(
-            range(0, len(tokens), chunk_token_size - chunk_overlap_token_size)
+                range(0, len(tokens), chunk_token_size - chunk_overlap_token_size)
         ):
-            chunk_content = tokenizer.decode(tokens[start : start + chunk_token_size])
+            chunk_content = tokenizer.decode(tokens[start: start + chunk_token_size])
             results.append(
                 {
                     "tokens": min(chunk_token_size, len(tokens) - start),
@@ -163,12 +164,12 @@ def chunking_by_token_size(
 
 
 async def _handle_entity_relation_summary(
-    description_type: str,
-    entity_or_relation_name: str,
-    description_list: list[str],
-    separator: str,
-    global_config: dict,
-    llm_response_cache: BaseKVStorage | None = None,
+        description_type: str,
+        entity_or_relation_name: str,
+        description_list: list[str],
+        separator: str,
+        global_config: dict,
+        llm_response_cache: BaseKVStorage | None = None,
 ) -> tuple[str, bool]:
     """Handle entity relation description summary using map-reduce approach.
 
@@ -213,8 +214,8 @@ async def _handle_entity_relation_summary(
         # If total length is within limits, perform final summarization
         if total_tokens <= summary_context_size or len(current_list) <= 2:
             if (
-                len(current_list) < force_llm_summary_on_merge
-                and total_tokens < summary_max_tokens
+                    len(current_list) < force_llm_summary_on_merge
+                    and total_tokens < summary_max_tokens
             ):
                 # no LLM needed, just join the descriptions
                 final_description = separator.join(current_list)
@@ -295,11 +296,11 @@ async def _handle_entity_relation_summary(
 
 
 async def _summarize_descriptions(
-    description_type: str,
-    description_name: str,
-    description_list: list[str],
-    global_config: dict,
-    llm_response_cache: BaseKVStorage | None = None,
+        description_type: str,
+        description_name: str,
+        description_list: list[str],
+        global_config: dict,
+        llm_response_cache: BaseKVStorage | None = None,
 ) -> str:
     """Helper function to summarize a list of descriptions using LLM.
 
@@ -377,10 +378,10 @@ async def _summarize_descriptions(
 
 
 async def _handle_single_entity_extraction(
-    record_attributes: list[str],
-    chunk_key: str,
-    timestamp: int,
-    file_path: str = "unknown_source",
+        record_attributes: list[str],
+        chunk_key: str,
+        timestamp: int,
+        file_path: str = "unknown_source",
 ):
     if len(record_attributes) != 4 or "entity" not in record_attributes[0]:
         if len(record_attributes) > 1 and "entity" in record_attributes[0]:
@@ -408,7 +409,7 @@ async def _handle_single_entity_extraction(
         )
 
         if not entity_type.strip() or any(
-            char in entity_type for char in ["'", "(", ")", "<", ">", "|", "/", "\\"]
+                char in entity_type for char in ["'", "(", ")", "<", ">", "|", "/", "\\"]
         ):
             logger.warning(
                 f"Entity extraction error: invalid entity type in: {record_attributes}"
@@ -464,13 +465,13 @@ async def _handle_single_entity_extraction(
 
 
 async def _handle_single_relationship_extraction(
-    record_attributes: list[str],
-    chunk_key: str,
-    timestamp: int,
-    file_path: str = "unknown_source",
+        record_attributes: list[str],
+        chunk_key: str,
+        timestamp: int,
+        file_path: str = "unknown_source",
 ):
     if (
-        len(record_attributes) != 5 or "relation" not in record_attributes[0]
+            len(record_attributes) != 5 or "relation" not in record_attributes[0]
     ):  # treat "relationship" and "relation" interchangeable
         if len(record_attributes) > 1 and "relation" in record_attributes[0]:
             logger.warning(
@@ -551,18 +552,18 @@ async def _handle_single_relationship_extraction(
 
 
 async def rebuild_knowledge_from_chunks(
-    entities_to_rebuild: dict[str, list[str]],
-    relationships_to_rebuild: dict[tuple[str, str], list[str]],
-    knowledge_graph_inst: BaseGraphStorage,
-    entities_vdb: BaseVectorStorage,
-    relationships_vdb: BaseVectorStorage,
-    text_chunks_storage: BaseKVStorage,
-    llm_response_cache: BaseKVStorage,
-    global_config: dict[str, str],
-    pipeline_status: dict | None = None,
-    pipeline_status_lock=None,
-    entity_chunks_storage: BaseKVStorage | None = None,
-    relation_chunks_storage: BaseKVStorage | None = None,
+        entities_to_rebuild: dict[str, list[str]],
+        relationships_to_rebuild: dict[tuple[str, str], list[str]],
+        knowledge_graph_inst: BaseGraphStorage,
+        entities_vdb: BaseVectorStorage,
+        relationships_vdb: BaseVectorStorage,
+        text_chunks_storage: BaseKVStorage,
+        llm_response_cache: BaseKVStorage,
+        global_config: dict[str, str],
+        pipeline_status: dict | None = None,
+        pipeline_status_lock=None,
+        entity_chunks_storage: BaseKVStorage | None = None,
+        relation_chunks_storage: BaseKVStorage | None = None,
 ) -> None:
     """Rebuild entity and relationship descriptions from cached extraction results with parallel processing
 
@@ -711,7 +712,7 @@ async def rebuild_knowledge_from_chunks(
             workspace = global_config.get("workspace", "")
             namespace = f"{workspace}:GraphDB" if workspace else "GraphDB"
             async with get_storage_keyed_lock(
-                [entity_name], namespace=namespace, enable_logging=False
+                    [entity_name], namespace=namespace, enable_logging=False
             ):
                 try:
                     await _rebuild_single_entity(
@@ -742,9 +743,9 @@ async def rebuild_knowledge_from_chunks(
             # Sort src and tgt to ensure order-independent lock key generation
             sorted_key_parts = sorted([src, tgt])
             async with get_storage_keyed_lock(
-                sorted_key_parts,
-                namespace=namespace,
-                enable_logging=False,
+                    sorted_key_parts,
+                    namespace=namespace,
+                    enable_logging=False,
             ):
                 try:
                     await _rebuild_single_relationship(
@@ -838,9 +839,9 @@ async def rebuild_knowledge_from_chunks(
 
 
 async def _get_cached_extraction_results(
-    llm_response_cache: BaseKVStorage,
-    chunk_ids: set[str],
-    text_chunks_storage: BaseKVStorage,
+        llm_response_cache: BaseKVStorage,
+        chunk_ids: set[str],
+        text_chunks_storage: BaseKVStorage,
 ) -> dict[str, list[str]]:
     """Get cached extraction results for specific chunk IDs
 
@@ -885,10 +886,10 @@ async def _get_cached_extraction_results(
     valid_entries = 0
     for cache_entry in cache_data_list:
         if (
-            cache_entry is not None
-            and isinstance(cache_entry, dict)
-            and cache_entry.get("cache_type") == "extract"
-            and cache_entry.get("chunk_id") in chunk_ids
+                cache_entry is not None
+                and isinstance(cache_entry, dict)
+                and cache_entry.get("cache_type") == "extract"
+                and cache_entry.get("chunk_id") in chunk_ids
         ):
             chunk_id = cache_entry["chunk_id"]
             extraction_result = cache_entry["return"]
@@ -928,12 +929,12 @@ async def _get_cached_extraction_results(
 
 
 async def _process_extraction_result(
-    result: str,
-    chunk_key: str,
-    timestamp: int,
-    file_path: str = "unknown_source",
-    tuple_delimiter: str = "<|#|>",
-    completion_delimiter: str = "<|COMPLETE|>",
+        result: str,
+        chunk_key: str,
+        timestamp: int,
+        file_path: str = "unknown_source",
+        tuple_delimiter: str = "<|#|>",
+        completion_delimiter: str = "<|COMPLETE|>",
 ) -> tuple[dict, dict]:
     """Process a single extraction result (either initial or gleaning)
     Args:
@@ -971,7 +972,7 @@ async def _process_extraction_result(
         )
         for entity_record in entity_records:
             if not entity_record.startswith("entity") and not entity_record.startswith(
-                "relation"
+                    "relation"
             ):
                 entity_record = f"entity<|{entity_record}"
             entity_relation_records = split_string_by_multi_markers(
@@ -984,7 +985,7 @@ async def _process_extraction_result(
             )
             for entity_relation_record in entity_relation_records:
                 if not entity_relation_record.startswith(
-                    "entity"
+                        "entity"
                 ) and not entity_relation_record.startswith("relation"):
                     entity_relation_record = (
                         f"relation{tuple_delimiter}{entity_relation_record}"
@@ -1053,10 +1054,10 @@ async def _process_extraction_result(
 
 
 async def _rebuild_from_extraction_result(
-    text_chunks_storage: BaseKVStorage,
-    extraction_result: str,
-    chunk_id: str,
-    timestamp: int,
+        text_chunks_storage: BaseKVStorage,
+        extraction_result: str,
+        chunk_id: str,
+        timestamp: int,
 ) -> tuple[dict, dict]:
     """Parse cached extraction result using the same logic as extract_entities
 
@@ -1089,16 +1090,16 @@ async def _rebuild_from_extraction_result(
 
 
 async def _rebuild_single_entity(
-    knowledge_graph_inst: BaseGraphStorage,
-    entities_vdb: BaseVectorStorage,
-    entity_name: str,
-    chunk_ids: list[str],
-    chunk_entities: dict,
-    llm_response_cache: BaseKVStorage,
-    global_config: dict[str, str],
-    entity_chunks_storage: BaseKVStorage | None = None,
-    pipeline_status: dict | None = None,
-    pipeline_status_lock=None,
+        knowledge_graph_inst: BaseGraphStorage,
+        entities_vdb: BaseVectorStorage,
+        entity_name: str,
+        chunk_ids: list[str],
+        chunk_entities: dict,
+        llm_response_cache: BaseKVStorage,
+        global_config: dict[str, str],
+        entity_chunks_storage: BaseKVStorage | None = None,
+        pipeline_status: dict | None = None,
+        pipeline_status_lock=None,
 ) -> None:
     """Rebuild a single entity from cached extraction results"""
 
@@ -1109,11 +1110,11 @@ async def _rebuild_single_entity(
 
     # Helper function to update entity in both graph and vector storage
     async def _update_entity_storage(
-        final_description: str,
-        entity_type: str,
-        file_paths: list[str],
-        source_chunk_ids: list[str],
-        truncation_info: str = "",
+            final_description: str,
+            entity_type: str,
+            file_paths: list[str],
+            source_chunk_ids: list[str],
+            truncation_info: str = "",
     ):
         try:
             # Update entity in graph storage (critical path)
@@ -1173,7 +1174,7 @@ async def _rebuild_single_entity(
         )
 
     limit_method = (
-        global_config.get("source_ids_limit_method") or SOURCE_IDS_LIMIT_METHOD_KEEP
+            global_config.get("source_ids_limit_method") or SOURCE_IDS_LIMIT_METHOD_KEEP
     )
 
     limited_chunk_ids = apply_source_ids_limit(
@@ -1332,19 +1333,19 @@ async def _rebuild_single_entity(
 
 
 async def _rebuild_single_relationship(
-    knowledge_graph_inst: BaseGraphStorage,
-    relationships_vdb: BaseVectorStorage,
-    entities_vdb: BaseVectorStorage,
-    src: str,
-    tgt: str,
-    chunk_ids: list[str],
-    chunk_relationships: dict,
-    llm_response_cache: BaseKVStorage,
-    global_config: dict[str, str],
-    relation_chunks_storage: BaseKVStorage | None = None,
-    entity_chunks_storage: BaseKVStorage | None = None,
-    pipeline_status: dict | None = None,
-    pipeline_status_lock=None,
+        knowledge_graph_inst: BaseGraphStorage,
+        relationships_vdb: BaseVectorStorage,
+        entities_vdb: BaseVectorStorage,
+        src: str,
+        tgt: str,
+        chunk_ids: list[str],
+        chunk_relationships: dict,
+        llm_response_cache: BaseKVStorage,
+        global_config: dict[str, str],
+        relation_chunks_storage: BaseKVStorage | None = None,
+        entity_chunks_storage: BaseKVStorage | None = None,
+        pipeline_status: dict | None = None,
+        pipeline_status_lock=None,
 ) -> None:
     """Rebuild a single relationship from cached extraction results
 
@@ -1372,7 +1373,7 @@ async def _rebuild_single_relationship(
         )
 
     limit_method = (
-        global_config.get("source_ids_limit_method") or SOURCE_IDS_LIMIT_METHOD_KEEP
+            global_config.get("source_ids_limit_method") or SOURCE_IDS_LIMIT_METHOD_KEEP
     )
     limited_chunk_ids = apply_source_ids_limit(
         normalized_chunk_ids,
@@ -1611,15 +1612,15 @@ async def _rebuild_single_relationship(
 
 
 async def _merge_nodes_then_upsert(
-    entity_name: str,
-    nodes_data: list[dict],
-    knowledge_graph_inst: BaseGraphStorage,
-    entity_vdb: BaseVectorStorage | None,
-    global_config: dict,
-    pipeline_status: dict = None,
-    pipeline_status_lock=None,
-    llm_response_cache: BaseKVStorage | None = None,
-    entity_chunks_storage: BaseKVStorage | None = None,
+        entity_name: str,
+        nodes_data: list[dict],
+        knowledge_graph_inst: BaseGraphStorage,
+        entity_vdb: BaseVectorStorage | None,
+        global_config: dict,
+        pipeline_status: dict = None,
+        pipeline_status_lock=None,
+        llm_response_cache: BaseKVStorage | None = None,
+        entity_chunks_storage: BaseKVStorage | None = None,
 ):
     """Get existing nodes from knowledge graph use name,if exists, merge data, else create, then upsert."""
     already_entity_types = []
@@ -1634,8 +1635,8 @@ async def _merge_nodes_then_upsert(
         # Coerce to str before any string operations: non-string values from
         # API/custom graph paths would otherwise raise TypeError on the comma check.
         if (
-            not isinstance(existing_entity_type, str)
-            or not existing_entity_type.strip()
+                not isinstance(existing_entity_type, str)
+                or not existing_entity_type.strip()
         ):
             existing_entity_type = "UNKNOWN"
         # Sanitize entity_type read back from DB to prevent dirty data from propagating
@@ -1705,9 +1706,9 @@ async def _merge_nodes_then_upsert(
             source_id = dp.get("source_id")
             # Skip descriptions sourced from chunks dropped by the limitation cap
             if (
-                source_id
-                and source_id not in allowed_source_ids
-                and source_id not in existing_full_source_ids
+                    source_id
+                    and source_id not in allowed_source_ids
+                    and source_id not in existing_full_source_ids
             ):
                 continue
             filtered_nodes.append(dp)
@@ -1717,9 +1718,9 @@ async def _merge_nodes_then_upsert(
 
     # 5. Check if we need to skip summary due to source_ids limit
     if (
-        limit_method == SOURCE_IDS_LIMIT_METHOD_KEEP
-        and len(existing_full_source_ids) >= max_source_limit
-        and not nodes_data
+            limit_method == SOURCE_IDS_LIMIT_METHOD_KEEP
+            and len(existing_full_source_ids) >= max_source_limit
+            and not nodes_data
     ):
         if already_node:
             logger.info(
@@ -1916,19 +1917,19 @@ async def _merge_nodes_then_upsert(
 
 
 async def _merge_edges_then_upsert(
-    src_id: str,
-    tgt_id: str,
-    edges_data: list[dict],
-    knowledge_graph_inst: BaseGraphStorage,
-    relationships_vdb: BaseVectorStorage | None,
-    entity_vdb: BaseVectorStorage | None,
-    global_config: dict,
-    pipeline_status: dict = None,
-    pipeline_status_lock=None,
-    llm_response_cache: BaseKVStorage | None = None,
-    added_entities: list = None,  # New parameter to track entities added during edge processing
-    relation_chunks_storage: BaseKVStorage | None = None,
-    entity_chunks_storage: BaseKVStorage | None = None,
+        src_id: str,
+        tgt_id: str,
+        edges_data: list[dict],
+        knowledge_graph_inst: BaseGraphStorage,
+        relationships_vdb: BaseVectorStorage | None,
+        entity_vdb: BaseVectorStorage | None,
+        global_config: dict,
+        pipeline_status: dict = None,
+        pipeline_status_lock=None,
+        llm_response_cache: BaseKVStorage | None = None,
+        added_entities: list = None,  # New parameter to track entities added during edge processing
+        relation_chunks_storage: BaseKVStorage | None = None,
+        entity_chunks_storage: BaseKVStorage | None = None,
 ):
     if src_id == tgt_id:
         return None
@@ -2013,7 +2014,7 @@ async def _merge_edges_then_upsert(
         identifier=f"`{src_id}`~`{tgt_id}`",
     )
     limit_method = (
-        global_config.get("source_ids_limit_method") or SOURCE_IDS_LIMIT_METHOD_KEEP
+            global_config.get("source_ids_limit_method") or SOURCE_IDS_LIMIT_METHOD_KEEP
     )
 
     # 4. Only keep edges with source_id in the final source_ids list if in KEEP mode
@@ -2024,9 +2025,9 @@ async def _merge_edges_then_upsert(
             source_id = dp.get("source_id")
             # Skip relationship fragments sourced from chunks dropped by keep oldest cap
             if (
-                source_id
-                and source_id not in allowed_source_ids
-                and source_id not in existing_full_source_ids
+                    source_id
+                    and source_id not in allowed_source_ids
+                    and source_id not in existing_full_source_ids
             ):
                 continue
             filtered_edges.append(dp)
@@ -2036,9 +2037,9 @@ async def _merge_edges_then_upsert(
 
     # 5. Check if we need to skip summary due to source_ids limit
     if (
-        limit_method == SOURCE_IDS_LIMIT_METHOD_KEEP
-        and len(existing_full_source_ids) >= max_source_limit
-        and not edges_data
+            limit_method == SOURCE_IDS_LIMIT_METHOD_KEEP
+            and len(existing_full_source_ids) >= max_source_limit
+            and not edges_data
     ):
         if already_edge:
             logger.info(
@@ -2304,8 +2305,8 @@ async def _merge_edges_then_upsert(
 
             # 3. Save merged full list to entity_chunks_storage (conditional)
             if (
-                entity_chunks_storage is not None
-                and merged_full_source_ids != existing_full_source_ids
+                    entity_chunks_storage is not None
+                    and merged_full_source_ids != existing_full_source_ids
             ):
                 updated = True
                 await entity_chunks_storage.upsert(
@@ -2441,22 +2442,22 @@ async def _merge_edges_then_upsert(
 
 
 async def merge_nodes_and_edges(
-    chunk_results: list,
-    knowledge_graph_inst: BaseGraphStorage,
-    entity_vdb: BaseVectorStorage,
-    relationships_vdb: BaseVectorStorage,
-    global_config: dict[str, str],
-    full_entities_storage: BaseKVStorage = None,
-    full_relations_storage: BaseKVStorage = None,
-    doc_id: str = None,
-    pipeline_status: dict = None,
-    pipeline_status_lock=None,
-    llm_response_cache: BaseKVStorage | None = None,
-    entity_chunks_storage: BaseKVStorage | None = None,
-    relation_chunks_storage: BaseKVStorage | None = None,
-    current_file_number: int = 0,
-    total_files: int = 0,
-    file_path: str = "unknown_source",
+        chunk_results: list,
+        knowledge_graph_inst: BaseGraphStorage,
+        entity_vdb: BaseVectorStorage,
+        relationships_vdb: BaseVectorStorage,
+        global_config: dict[str, str],
+        full_entities_storage: BaseKVStorage = None,
+        full_relations_storage: BaseKVStorage = None,
+        doc_id: str = None,
+        pipeline_status: dict = None,
+        pipeline_status_lock=None,
+        llm_response_cache: BaseKVStorage | None = None,
+        entity_chunks_storage: BaseKVStorage | None = None,
+        relation_chunks_storage: BaseKVStorage | None = None,
+        current_file_number: int = 0,
+        total_files: int = 0,
+        file_path: str = "unknown_source",
 ) -> None:
     """Two-phase merge: process all entities first, then all relationships
 
@@ -2537,7 +2538,7 @@ async def merge_nodes_and_edges(
             workspace = global_config.get("workspace", "")
             namespace = f"{workspace}:GraphDB" if workspace else "GraphDB"
             async with get_storage_keyed_lock(
-                [entity_name], namespace=namespace, enable_logging=False
+                    [entity_name], namespace=namespace, enable_logging=False
             ):
                 try:
                     logger.debug(f"Processing entity {entity_name}")
@@ -2562,8 +2563,8 @@ async def merge_nodes_and_edges(
                     # Try to update pipeline status, but don't let status update failure affect main exception
                     try:
                         if (
-                            pipeline_status is not None
-                            and pipeline_status_lock is not None
+                                pipeline_status is not None
+                                and pipeline_status_lock is not None
                         ):
                             async with pipeline_status_lock:
                                 pipeline_status["latest_message"] = error_msg
@@ -2640,9 +2641,9 @@ async def merge_nodes_and_edges(
             sorted_edge_key = sorted([edge_key[0], edge_key[1]])
 
             async with get_storage_keyed_lock(
-                sorted_edge_key,
-                namespace=namespace,
-                enable_logging=False,
+                    sorted_edge_key,
+                    namespace=namespace,
+                    enable_logging=False,
             ):
                 try:
                     added_entities = []  # Track entities added during edge processing
@@ -2676,8 +2677,8 @@ async def merge_nodes_and_edges(
                     # Try to update pipeline status, but don't let status update failure affect main exception
                     try:
                         if (
-                            pipeline_status is not None
-                            and pipeline_status_lock is not None
+                                pipeline_status is not None
+                                and pipeline_status_lock is not None
                         ):
                             async with pipeline_status_lock:
                                 pipeline_status["latest_message"] = error_msg
@@ -2811,12 +2812,12 @@ async def merge_nodes_and_edges(
 
 
 async def extract_entities(
-    chunks: dict[str, TextChunkSchema],
-    global_config: dict[str, str],
-    pipeline_status: dict = None,
-    pipeline_status_lock=None,
-    llm_response_cache: BaseKVStorage | None = None,
-    text_chunks_storage: BaseKVStorage | None = None,
+        chunks: dict[str, TextChunkSchema],
+        global_config: dict[str, str],
+        pipeline_status: dict = None,
+        pipeline_status_lock=None,
+        llm_response_cache: BaseKVStorage | None = None,
+        text_chunks_storage: BaseKVStorage | None = None,
 ) -> list:
     # Check for cancellation at the start of entity extraction
     if pipeline_status is not None and pipeline_status_lock is not None:
@@ -2924,9 +2925,9 @@ async def extract_entities(
             # but is sufficient as a safety guard against context window overflow.
             history_str = json.dumps(history, ensure_ascii=False)
             full_context_str = (
-                entity_extraction_system_prompt
-                + history_str
-                + entity_continue_extraction_user_prompt
+                    entity_extraction_system_prompt
+                    + history_str
+                    + entity_continue_extraction_user_prompt
             )
             token_count = len(tokenizer.encode(full_context_str))
 
@@ -3082,16 +3083,16 @@ async def extract_entities(
 
 
 async def kg_query(
-    query: str,
-    knowledge_graph_inst: BaseGraphStorage,
-    entities_vdb: BaseVectorStorage,
-    relationships_vdb: BaseVectorStorage,
-    text_chunks_db: BaseKVStorage,
-    query_param: QueryParam,
-    global_config: dict[str, str],
-    hashing_kv: BaseKVStorage | None = None,
-    system_prompt: str | None = None,
-    chunks_vdb: BaseVectorStorage = None,
+        query: str,
+        knowledge_graph_inst: BaseGraphStorage,
+        entities_vdb: BaseVectorStorage,
+        relationships_vdb: BaseVectorStorage,
+        text_chunks_db: BaseKVStorage,
+        query_param: QueryParam,
+        global_config: dict[str, str],
+        hashing_kv: BaseKVStorage | None = None,
+        system_prompt: str | None = None,
+        chunks_vdb: BaseVectorStorage = None,
 ) -> QueryResult | None:
     """
     Execute knowledge graph query and return unified QueryResult object.
@@ -3132,6 +3133,9 @@ async def kg_query(
         use_model_func = global_config["llm_model_func"]
         # Apply higher priority (5) to query relation LLM function
         use_model_func = partial(use_model_func, _priority=5)
+
+    # yq 加入停用词
+    # query = utils.filter_stop_words(query, top_k=query_param.top_k)
 
     hl_keywords, ll_keywords = await get_keywords_from_query(
         query, query_param, global_config, hashing_kv
@@ -3293,10 +3297,10 @@ async def kg_query(
 
 
 async def get_keywords_from_query(
-    query: str,
-    query_param: QueryParam,
-    global_config: dict[str, str],
-    hashing_kv: BaseKVStorage | None = None,
+        query: str,
+        query_param: QueryParam,
+        global_config: dict[str, str],
+        hashing_kv: BaseKVStorage | None = None,
 ) -> tuple[list[str], list[str]]:
     """
     Retrieves high-level and low-level keywords for RAG operations.
@@ -3325,10 +3329,10 @@ async def get_keywords_from_query(
 
 
 async def extract_keywords_only(
-    text: str,
-    param: QueryParam,
-    global_config: dict[str, str],
-    hashing_kv: BaseKVStorage | None = None,
+        text: str,
+        param: QueryParam,
+        global_config: dict[str, str],
+        hashing_kv: BaseKVStorage | None = None,
 ) -> tuple[list[str], list[str]]:
     """
     使用LLM从给定文本中提取高层和低层关键词。
@@ -3368,7 +3372,7 @@ async def extract_keywords_only(
     cached_result = await handle_cache(
         hashing_kv, args_hash, text, param.mode, cache_type="keywords"
     )
-    
+
     # 如果缓存命中，直接返回缓存结果
     if cached_result is not None:
         cached_response, _ = cached_result  # 提取内容，忽略时间戳
@@ -3411,7 +3415,7 @@ async def extract_keywords_only(
     # 5️⃣ 解析LLM响应中的JSON
     # 移除LLM响应中的思考标签（如<think></think>）
     result = remove_think_tags(result)
-    
+
     try:
         # 使用json_repair容错解析，处理LLM可能返回的不规范JSON
         keywords_data = json_repair.loads(result)
@@ -3434,7 +3438,7 @@ async def extract_keywords_only(
             "high_level_keywords": hl_keywords,
             "low_level_keywords": ll_keywords,
         }
-        
+
         # 检查是否启用了LLM缓存
         if hashing_kv.global_config.get("enable_llm_cache"):
             # 构建查询参数字典，用于缓存索引
@@ -3449,7 +3453,7 @@ async def extract_keywords_only(
                 "user_prompt": param.user_prompt or "",
                 "enable_rerank": param.enable_rerank,
             }
-            
+
             # 保存到缓存
             await save_to_cache(
                 hashing_kv,
@@ -3468,10 +3472,10 @@ async def extract_keywords_only(
 
 
 async def _get_vector_context(
-    query: str,
-    chunks_vdb: BaseVectorStorage,
-    query_param: QueryParam,
-    query_embedding: list[float] = None,
+        query: str,
+        chunks_vdb: BaseVectorStorage,
+        query_param: QueryParam,
+        query_embedding: list[float] = None,
 ) -> list[dict]:
     """
     Retrieve text chunks from the vector database without reranking or truncation.
@@ -3525,15 +3529,15 @@ async def _get_vector_context(
 
 
 async def _perform_kg_search(
-    query: str,
-    ll_keywords: str,
-    hl_keywords: str,
-    knowledge_graph_inst: BaseGraphStorage,
-    entities_vdb: BaseVectorStorage,
-    relationships_vdb: BaseVectorStorage,
-    text_chunks_db: BaseKVStorage,
-    query_param: QueryParam,
-    chunks_vdb: BaseVectorStorage = None,
+        query: str,
+        ll_keywords: str,
+        hl_keywords: str,
+        knowledge_graph_inst: BaseGraphStorage,
+        entities_vdb: BaseVectorStorage,
+        relationships_vdb: BaseVectorStorage,
+        text_chunks_db: BaseKVStorage,
+        query_param: QueryParam,
+        chunks_vdb: BaseVectorStorage = None,
 ) -> dict[str, Any]:
     """
     Pure search logic that retrieves raw entities, relations, and vector chunks.
@@ -3735,9 +3739,9 @@ async def _perform_kg_search(
 
 
 async def _apply_token_truncation(
-    search_result: dict[str, Any],
-    query_param: QueryParam,
-    global_config: dict[str, str],
+        search_result: dict[str, Any],
+        query_param: QueryParam,
+        global_config: dict[str, str],
 ) -> dict[str, Any]:
     """
     Apply token-based truncation to entities and relations for LLM efficiency.
@@ -3906,16 +3910,16 @@ async def _apply_token_truncation(
 
 
 async def _merge_all_chunks(
-    filtered_entities: list[dict],
-    filtered_relations: list[dict],
-    vector_chunks: list[dict],
-    query: str = "",
-    knowledge_graph_inst: BaseGraphStorage = None,
-    text_chunks_db: BaseKVStorage = None,
-    query_param: QueryParam = None,
-    chunks_vdb: BaseVectorStorage = None,
-    chunk_tracking: dict = None,
-    query_embedding: list[float] = None,
+        filtered_entities: list[dict],
+        filtered_relations: list[dict],
+        vector_chunks: list[dict],
+        query: str = "",
+        knowledge_graph_inst: BaseGraphStorage = None,
+        text_chunks_db: BaseKVStorage = None,
+        query_param: QueryParam = None,
+        chunks_vdb: BaseVectorStorage = None,
+        chunk_tracking: dict = None,
+        query_embedding: list[float] = None,
 ) -> list[dict]:
     """
     Merge chunks from different sources: vector_chunks + entity_chunks + relation_chunks.
@@ -4008,15 +4012,15 @@ async def _merge_all_chunks(
 
 
 async def _build_context_str(
-    entities_context: list[dict],
-    relations_context: list[dict],
-    merged_chunks: list[dict],
-    query: str,
-    query_param: QueryParam,
-    global_config: dict[str, str],
-    chunk_tracking: dict = None,
-    entity_id_to_original: dict = None,
-    relation_id_to_original: dict = None,
+        entities_context: list[dict],
+        relations_context: list[dict],
+        merged_chunks: list[dict],
+        query: str,
+        query_param: QueryParam,
+        global_config: dict[str, str],
+        chunk_tracking: dict = None,
+        entity_id_to_original: dict = None,
+        relation_id_to_original: dict = None,
 ) -> tuple[str, dict[str, Any]]:
     """
     Build the final LLM context string with token processing.
@@ -4085,7 +4089,7 @@ async def _build_context_str(
     query_tokens = len(tokenizer.encode(query))
     buffer_tokens = 200  # reserved for reference list and safety buffer
     available_chunk_tokens = max_total_tokens - (
-        sys_prompt_tokens + kg_context_tokens + query_tokens + buffer_tokens
+            sys_prompt_tokens + kg_context_tokens + query_tokens + buffer_tokens
     )
 
     logger.debug(
@@ -4192,15 +4196,15 @@ async def _build_context_str(
 # _build_query_context 构建查询上下文,引用问题的核心在这
 # Now let's update the old _build_query_context to use the new architecture
 async def _build_query_context(
-    query: str,
-    ll_keywords: str,
-    hl_keywords: str,
-    knowledge_graph_inst: BaseGraphStorage,
-    entities_vdb: BaseVectorStorage,
-    relationships_vdb: BaseVectorStorage,
-    text_chunks_db: BaseKVStorage,
-    query_param: QueryParam,
-    chunks_vdb: BaseVectorStorage = None,
+        query: str,
+        ll_keywords: str,
+        hl_keywords: str,
+        knowledge_graph_inst: BaseGraphStorage,
+        entities_vdb: BaseVectorStorage,
+        relationships_vdb: BaseVectorStorage,
+        text_chunks_db: BaseKVStorage,
+        query_param: QueryParam,
+        chunks_vdb: BaseVectorStorage = None,
 ) -> QueryContextResult | None:
     """
     Main query context building function using the new 4-stage architecture:
@@ -4256,9 +4260,9 @@ async def _build_query_context(
     )
 
     if (
-        not merged_chunks
-        and not truncation_result["entities_context"]
-        and not truncation_result["relations_context"]
+            not merged_chunks
+            and not truncation_result["entities_context"]
+            and not truncation_result["relations_context"]
     ):
         return None
 
@@ -4314,6 +4318,8 @@ async def _build_query_context(
 
 # import json
 import numpy as np
+
+
 def print_embedding_for_attu(query_embedding) -> None:
     """
     将向量打印为 Attu 可视化工具可直接使用的格式
@@ -4346,11 +4352,11 @@ def print_embedding_for_attu(query_embedding) -> None:
 
 
 async def _get_node_data(
-    query: str,
-    knowledge_graph_inst: BaseGraphStorage,
-    entities_vdb: BaseVectorStorage,
-    query_param: QueryParam,
-    query_embedding=None,
+        query: str,
+        knowledge_graph_inst: BaseGraphStorage,
+        entities_vdb: BaseVectorStorage,
+        query_param: QueryParam,
+        query_embedding=None,
 ):
     """
     从知识图谱中检索与查询相关的节点数据和关系。
@@ -4449,9 +4455,9 @@ async def _get_node_data(
 
 
 async def _find_most_related_edges_from_entities(
-    node_datas: list[dict],
-    query_param: QueryParam,
-    knowledge_graph_inst: BaseGraphStorage,
+        node_datas: list[dict],
+        query_param: QueryParam,
+        knowledge_graph_inst: BaseGraphStorage,
 ):
     node_names = [dp["entity_name"] for dp in node_datas]
     batch_edges_dict = await knowledge_graph_inst.get_nodes_edges_batch(node_names)
@@ -4505,14 +4511,14 @@ async def _find_most_related_edges_from_entities(
 
 
 async def _find_related_text_unit_from_entities(
-    node_datas: list[dict],
-    query_param: QueryParam,
-    text_chunks_db: BaseKVStorage,
-    knowledge_graph_inst: BaseGraphStorage,
-    query: str = None,
-    chunks_vdb: BaseVectorStorage = None,
-    chunk_tracking: dict = None,
-    query_embedding=None,
+        node_datas: list[dict],
+        query_param: QueryParam,
+        text_chunks_db: BaseKVStorage,
+        knowledge_graph_inst: BaseGraphStorage,
+        query: str = None,
+        chunks_vdb: BaseVectorStorage = None,
+        chunk_tracking: dict = None,
+        query_embedding=None,
 ):
     """
     Find text chunks related to entities using configurable chunk selection method.
@@ -4559,7 +4565,7 @@ async def _find_related_text_unit_from_entities(
         deduplicated_chunks = []
         for chunk_id in entity_info["chunks"]:
             chunk_occurrence_count[chunk_id] = (
-                chunk_occurrence_count.get(chunk_id, 0) + 1
+                    chunk_occurrence_count.get(chunk_id, 0) + 1
             )
 
             # If this is the first occurrence (count == 1), keep it; otherwise skip (duplicate from later position)
@@ -4664,11 +4670,11 @@ async def _find_related_text_unit_from_entities(
 
 
 async def _get_edge_data(
-    keywords,
-    knowledge_graph_inst: BaseGraphStorage,
-    relationships_vdb: BaseVectorStorage,
-    query_param: QueryParam,
-    query_embedding=None,
+        keywords,
+        knowledge_graph_inst: BaseGraphStorage,
+        relationships_vdb: BaseVectorStorage,
+        query_param: QueryParam,
+        query_embedding=None,
 ):
     logger.info(
         f"Query edges: {keywords} (top_k:{query_param.top_k}, cosine:{relationships_vdb.cosine_better_than_threshold})"
@@ -4723,9 +4729,9 @@ async def _get_edge_data(
 
 
 async def _find_most_related_entities_from_relationships(
-    edge_datas: list[dict],
-    query_param: QueryParam,
-    knowledge_graph_inst: BaseGraphStorage,
+        edge_datas: list[dict],
+        query_param: QueryParam,
+        knowledge_graph_inst: BaseGraphStorage,
 ):
     entity_names = []
     seen = set()
@@ -4756,14 +4762,14 @@ async def _find_most_related_entities_from_relationships(
 
 
 async def _find_related_text_unit_from_relations(
-    edge_datas: list[dict],
-    query_param: QueryParam,
-    text_chunks_db: BaseKVStorage,
-    entity_chunks: list[dict] = None,
-    query: str = None,
-    chunks_vdb: BaseVectorStorage = None,
-    chunk_tracking: dict = None,
-    query_embedding=None,
+        edge_datas: list[dict],
+        query_param: QueryParam,
+        text_chunks_db: BaseKVStorage,
+        entity_chunks: list[dict] = None,
+        query: str = None,
+        chunks_vdb: BaseVectorStorage = None,
+        chunk_tracking: dict = None,
+        query_embedding=None,
 ):
     """
     Find text chunks related to relationships using configurable chunk selection method.
@@ -4837,7 +4843,7 @@ async def _find_related_text_unit_from_relations(
                 continue
 
             chunk_occurrence_count[chunk_id] = (
-                chunk_occurrence_count.get(chunk_id, 0) + 1
+                    chunk_occurrence_count.get(chunk_id, 0) + 1
             )
 
             # If this is the first occurrence (count == 1), keep it; otherwise skip (duplicate from later position)
@@ -4960,35 +4966,35 @@ async def _find_related_text_unit_from_relations(
 
 @overload
 async def naive_query(
-    query: str,
-    chunks_vdb: BaseVectorStorage,
-    query_param: QueryParam,
-    global_config: dict[str, str],
-    hashing_kv: BaseKVStorage | None = None,
-    system_prompt: str | None = None,
-    return_raw_data: Literal[True] = True,
+        query: str,
+        chunks_vdb: BaseVectorStorage,
+        query_param: QueryParam,
+        global_config: dict[str, str],
+        hashing_kv: BaseKVStorage | None = None,
+        system_prompt: str | None = None,
+        return_raw_data: Literal[True] = True,
 ) -> dict[str, Any]: ...
 
 
 @overload
 async def naive_query(
-    query: str,
-    chunks_vdb: BaseVectorStorage,
-    query_param: QueryParam,
-    global_config: dict[str, str],
-    hashing_kv: BaseKVStorage | None = None,
-    system_prompt: str | None = None,
-    return_raw_data: Literal[False] = False,
+        query: str,
+        chunks_vdb: BaseVectorStorage,
+        query_param: QueryParam,
+        global_config: dict[str, str],
+        hashing_kv: BaseKVStorage | None = None,
+        system_prompt: str | None = None,
+        return_raw_data: Literal[False] = False,
 ) -> str | AsyncIterator[str]: ...
 
 
 async def naive_query(
-    query: str,
-    chunks_vdb: BaseVectorStorage,
-    query_param: QueryParam,
-    global_config: dict[str, str],
-    hashing_kv: BaseKVStorage | None = None,
-    system_prompt: str | None = None,
+        query: str,
+        chunks_vdb: BaseVectorStorage,
+        query_param: QueryParam,
+        global_config: dict[str, str],
+        hashing_kv: BaseKVStorage | None = None,
+        system_prompt: str | None = None,
 ) -> QueryResult | None:
     """
     Execute naive query and return unified QueryResult object.
@@ -5066,7 +5072,7 @@ async def naive_query(
     query_tokens = len(tokenizer.encode(query))
     buffer_tokens = 200  # reserved for reference list and safety buffer
     available_chunk_tokens = max_total_tokens - (
-        sys_prompt_tokens + query_tokens + buffer_tokens
+            sys_prompt_tokens + query_tokens + buffer_tokens
     )
 
     logger.debug(
@@ -5211,7 +5217,7 @@ async def naive_query(
         # Non-streaming response (string)
         if len(response) > len(sys_prompt):
             response = (
-                response[len(sys_prompt) :]
+                response[len(sys_prompt):]
                 .replace(sys_prompt, "")
                 .replace("user", "")
                 .replace("model", "")

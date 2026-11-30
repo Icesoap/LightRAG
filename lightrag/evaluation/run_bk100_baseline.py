@@ -194,12 +194,24 @@ class BK100BaselineTester:
 
             print("\n💡 调优建议:")
             if avg_metrics.get("faithfulness", 1) < 0.8:
+                """
+                忠实度  回答是否基于检索到的上下文，是否存在虚构内容  0-1(越高越好)
+                """
                 print("   • Faithfulness较低: 减小chunk_size或优化entity extraction prompt")
             if avg_metrics.get("context_recall", 1) < 0.8:
+                """
+                答案相关性  回答是否与问题相关  0-1(越高越好)
+                """
                 print("   • Context Recall较低: 使用更强的embedding模型或增加top_k")
             if avg_metrics.get("answer_relevance", 1) < 0.8:
+                """
+               上下文召回率  是否检索到了所有相关信息  0-1(越高越好)
+               """
                 print("   • Answer Relevance较低: 降低LLM temperature或改进system prompt")
             if avg_metrics.get("context_precision", 1) < 0.8:
+                """
+               上下文精确率  检索到的上下文是否干净无噪音  0-1(越高越好)
+               """
                 print("   • Context Precision较低: 启用reranker或优化检索策略")
 
         except Exception as e:
