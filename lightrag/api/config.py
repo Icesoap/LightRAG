@@ -269,6 +269,27 @@ def parse_args() -> argparse.Namespace:
         help="Enable DOCLING document loading engine (default: from .env or DEFAULT)",
     )
 
+    # RAGAnything (multimodal) integration
+    parser.add_argument(
+        "--raganything-enabled",
+        action="store_true",
+        default=get_env_value("RAGANYTHING_ENABLED", False, bool),
+        help="Enable RAGAnything multimodal endpoints (default: from .env or False)",
+    )
+    parser.add_argument(
+        "--raganything-parser",
+        type=str,
+        default=get_env_value("RAGANYTHING_PARSER", "mineru"),
+        choices=["mineru", "docling", "paddleocr"],
+        help="Parser used by RAGAnything (default: from .env or mineru)",
+    )
+    parser.add_argument(
+        "--raganything-enable-image",
+        action=argparse.BooleanOptionalAction,
+        default=get_env_value("RAGANYTHING_ENABLE_IMAGE", None, bool),
+        help="Image processing. Unset => auto (enabled iff VISION_MODEL is set)",
+    )
+
     # Conditionally add binding-specific options (Ollama, OpenAI, Azure OpenAI, Gemini)
     # This registers command line arguments (e.g., --openai-llm-temperature)
     # and reads corresponding environment variables (e.g., OPENAI_LLM_TEMPERATURE)
@@ -459,6 +480,34 @@ def parse_args() -> argparse.Namespace:
     # Default: 100MB (104857600 bytes)
     args.max_upload_size = get_env_value(
         "MAX_UPLOAD_SIZE", 104857600, int, special_none=True
+    )
+
+    # RAGAnything output dir (None => <working_dir>/raganything_output) and
+    # concurrency bound for MinerU parse jobs.
+    args.raganything_parser_output_dir = get_env_value(
+        "RAGANYTHING_PARSER_OUTPUT_DIR", None
+    )
+    args.raganything_max_concurrent = get_env_value(
+        "RAGANYTHING_MAX_CONCURRENT", 1, int
+    )
+
+    # Vision-safe retrieval profile applied only to vlm_enhanced queries. The
+    # default QueryParam budgets (150k entity/relation tokens, 5M total) assume a
+    # large-context cloud model; a local VLM has ~8-16k context, so the full RAG
+    # prompt overflows. These lower budgets shrink the prompt to fit. Callers can
+    # still override per request (chunk_top_k). Image cap/size live in
+    # raganything_integration.py (RAGANYTHING_VLM_MAX_IMAGES/_IMAGE_MAX_DIM).
+    args.raganything_vlm_chunk_top_k = get_env_value(
+        "RAGANYTHING_VLM_CHUNK_TOP_K", 6, int
+    )
+    args.raganything_vlm_max_entity_tokens = get_env_value(
+        "RAGANYTHING_VLM_MAX_ENTITY_TOKENS", 1500, int
+    )
+    args.raganything_vlm_max_relation_tokens = get_env_value(
+        "RAGANYTHING_VLM_MAX_RELATION_TOKENS", 1500, int
+    )
+    args.raganything_vlm_max_total_tokens = get_env_value(
+        "RAGANYTHING_VLM_MAX_TOTAL_TOKENS", 12000, int
     )
 
     ollama_server_infos.LIGHTRAG_NAME = args.simulated_model_name

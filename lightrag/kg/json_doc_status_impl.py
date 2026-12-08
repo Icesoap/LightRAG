@@ -97,7 +97,10 @@ class JsonDocStatusStorage(DocStatusStorage):
             raise StorageNotInitializedError("JsonDocStatusStorage")
         async with self._storage_lock:
             for doc in self._data.values():
-                counts[doc["status"]] += 1
+                # Tolerate non-enum statuses (e.g. RAGAnything's "handling"/"ready")
+                # so status_counts/paginated don't 500 when such rows exist.
+                s = doc.get("status")
+                counts[s] = counts.get(s, 0) + 1
         return counts
 
     async def get_docs_by_status(

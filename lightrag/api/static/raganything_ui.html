@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RAGAnything 控制台</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #ffffff; --ink: #1e293b; --muted: #64748b;
+    --line: #e2e8f0; --brand: #2563eb; --brand-d: #1d4ed8;
+    --ok: #16a34a; --warn: #d97706; --err: #dc2626; --idle: #475569;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: linear-gradient(180deg,#f1f5f9,#e2e8f0 240px,#f8fafc);
+    color: var(--ink); font: 14px/1.55 -apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 16px 64px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+  header h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  .keybox { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .keybox input { width: 210px; }
+  .grid { display: grid; gap: 16px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 18px 16px; box-shadow: 0 1px 3px rgba(15,23,42,.06), 0 8px 24px -12px rgba(15,23,42,.12);
+  }
+  .card h2 { margin: 0 0 12px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .card h2 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
+  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  input[type=text], input[type=password], textarea, select {
+    width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px;
+    font: inherit; color: var(--ink); background: #fff; outline: none; transition: border .15s, box-shadow .15s;
+  }
+  input:focus, textarea:focus, select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(37,99,235,.15); }
+  textarea { resize: vertical; min-height: 84px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  .row > .grow { flex: 1 1 220px; }
+  button {
+    border: 0; border-radius: 9px; padding: 9px 16px; font: inherit; font-weight: 600;
+    background: var(--brand); color: #fff; cursor: pointer; transition: background .15s, opacity .15s;
+  }
+  button:hover { background: var(--brand-d); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  button.ghost { background: #eef2ff; color: var(--brand-d); }
+  button.ghost:hover { background: #e0e7ff; }
+  .kv { display: grid; grid-template-columns: repeat(auto-fill,minmax(150px,1fr)); gap: 8px 16px; margin-top: 4px; }
+  .kv .item { display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px; background: #f8fafc; border-radius: 8px; border: 1px solid var(--line); }
+  .kv .item .k { color: var(--muted); font-size: 12px; }
+  .kv .item .v { font-weight: 600; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .badge.idle { background: #eef2f7; color: var(--idle); }
+  .badge.ok { background: #dcfce7; color: var(--ok); }
+  .badge.warn { background: #fef3c7; color: var(--warn); }
+  .badge.err { background: #fee2e2; color: var(--err); }
+  .out { margin-top: 12px; }
+  .out:empty { display: none; }
+  pre.answer { margin: 0; white-space: pre-wrap; word-break: break-word; background: #0b1220; color: #e2e8f0; padding: 14px; border-radius: 10px; font: 13px/1.6 ui-monospace,Consolas,monospace; max-height: 460px; overflow: auto; }
+  .status-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  .progress { height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 10px; }
+  .progress > span { display: block; height: 100%; width: 0; background: var(--brand); transition: width .18s ease; }
+  .progress.done > span { background: var(--ok); }
+  .spin-brand { border-color: rgba(37,99,235,.35); border-top-color: var(--brand); }
+  .msg { font-size: 13px; color: var(--muted); }
+  .err-text { color: var(--err); white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+  .spinner { width: 15px; height: 15px; border: 2px solid rgba(255,255,255,.5); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; display: inline-block; vertical-align: -2px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .file-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  input[type=file] { font: inherit; }
+  a { color: var(--brand); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>RAGAnything 控制台</h1>
+      <div class="sub">解析上传 · 多模态入库 · 检索查询（同一 LightRAG 知识库）</div>
+    </div>
+    <div class="keybox">
+      <label for="apikey" style="margin:0">API Key（可选）</label>
+      <input id="apikey" type="password" placeholder="未配置鉴权可留空" autocomplete="off" />
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- 状态信息 -->
+    <section class="card">
+      <h2><span class="dot"></span>运行状态
+        <button class="ghost" id="btn-info" style="margin-left:auto">刷新状态</button>
+      </h2>
+      <div class="kv" id="info-grid"></div>
+      <div class="out" id="info-out"></div>
+    </section>
+
+    <!-- 上传 -->
+    <section class="card">
+      <h2><span class="dot" style="background:#7c3aed"></span>上传文档（MinerU 解析 + 入库）</h2>
+      <div class="file-row">
+        <input type="file" id="file" accept=".pdf,.docx,.pptx,.xlsx,.doc,.txt,.md,.mdx,.rtf,.odt,.tex,.epub,.html,.htm,.csv,.json,.xml,.yaml,.yml,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp" />
+        <button id="btn-upload">上传并解析</button>
+      </div>
+      <div class="hint">支持 PDF / Office / 图片等；解析在后台进行，可实时查看进度。图片需配置视觉模型。</div>
+      <div class="progress" id="upload-progress" style="display:none"><span id="upload-progress-bar"></span></div>
+      <div class="out" id="upload-out"></div>
+      <div class="status-line" id="upload-status"></div>
+    </section>
+
+    <!-- 查询 -->
+    <section class="card">
+      <h2><span class="dot" style="background:#0891b2"></span>检索查询</h2>
+      <label for="query">问题</label>
+      <textarea id="query" placeholder="例如：这份文档讲了什么？主要结论有哪些？"></textarea>
+      <div class="row" style="margin-top:10px">
+        <div class="grow">
+          <label for="mode">检索模式</label>
+          <select id="mode">
+            <option value="mix" selected>mix（推荐，配合 reranker）</option>
+            <option value="hybrid">hybrid</option>
+            <option value="local">local</option>
+            <option value="global">global</option>
+            <option value="naive">naive（纯向量）</option>
+          </select>
+        </div>
+        <div class="grow">
+          <label for="vlm">视觉增强 vlm_enhanced</label>
+          <select id="vlm">
+            <option value="auto" selected>自动（有视觉模型则启用）</option>
+            <option value="true">强制开启</option>
+            <option value="false">关闭</option>
+          </select>
+        </div>
+        <button id="btn-query">查询</button>
+      </div>
+      <div class="out" id="query-out"></div>
+    </section>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const KEY_STORE = "raganything-api-key";
+
+  // ---- API key persistence ----
+  const keyInput = $("apikey");
+  keyInput.value = localStorage.getItem(KEY_STORE) || "";
+  keyInput.addEventListener("change", () => {
+    localStorage.setItem(KEY_STORE, keyInput.value.trim());
+  });
+
+  function authHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    const k = (keyInput.value || "").trim();
+    if (k) { h["X-API-Key"] = k; h["Authorization"] = "Bearer " + k; }
+    return h;
+  }
+
+  async function api(path, opts) {
+    opts = opts || {};
+    opts.headers = authHeaders(opts.headers);
+    let resp;
+    try {
+      resp = await fetch(path, opts);
+    } catch (e) {
+      throw new Error("网络错误：" + e.message);
+    }
+    const text = await resp.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+    if (!resp.ok) {
+      const detail = (data && data.detail) ? data.detail : (typeof data === "string" ? data : JSON.stringify(data));
+      throw new Error("HTTP " + resp.status + "：" + detail);
+    }
+    return data;
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  const baseName = (p) => String(p || "").replace(/\\/g, "/").split("/").pop().toLowerCase();
+
+  // ---- 状态信息 ----
+  async function refreshInfo() {
+    const btn = $("btn-info");
+    btn.disabled = true;
+    $("info-out").innerHTML = '<span class="msg">加载中…</span>';
+    try {
+      const info = await api("/raganything/info", { method: "GET" });
+      const onoff = (b) => b ? '<span class="badge ok">是</span>' : '<span class="badge idle">否</span>';
+      const items = [
+        ["enabled", onoff(info.enabled)],
+        ["parser", esc(info.parser)],
+        ["parser_installed", onoff(info.parser_installed)],
+        ["vision_enabled", onoff(info.vision_enabled)],
+        ["image_processing", onoff(info.image_processing)],
+        ["max_concurrent", esc(info.max_concurrent)],
+      ];
+      $("info-grid").innerHTML = items.map(([k, v]) =>
+        '<div class="item"><span class="k">' + k + '</span><span class="v">' + v + '</span></div>'
+      ).join("");
+      $("info-out").innerHTML = "";
+    } catch (e) {
+      $("info-grid").innerHTML = "";
+      $("info-out").innerHTML = '<div class="err-text">' + esc(e.message) + '</div>';
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ---- 上传 ----
+  let pollTimer = null;
+
+  // Map doc status -> {label, badge class, terminal?}
+  const STATUS_MAP = {
+    pending:      { label: "排队中",            cls: "warn", terminal: false },
+    processing:   { label: "文本入库处理中",     cls: "warn", terminal: false },
+    preprocessed: { label: "已预处理（多模态待处理）", cls: "warn", terminal: false },
+    handling:     { label: "多模态处理中",       cls: "warn", terminal: false },
+    ready:        { label: "已就绪",            cls: "warn", terminal: false },
+    processed:    { label: "✓ 处理完成",        cls: "ok",   terminal: true  },
+    failed:       { label: "✗ 处理失败",        cls: "err",  terminal: true  },
+  };
+
+  function setUploadStatus(html) { $("upload-status").innerHTML = html || ""; }
+
+  function showProgress(pct) {
+    const wrap = $("upload-progress");
+    const bar = $("upload-progress-bar");
+    if (pct == null) { wrap.style.display = "none"; bar.style.width = "0%"; wrap.classList.remove("done"); return; }
+    wrap.style.display = "";
+    bar.style.width = Math.max(0, Math.min(100, pct)) + "%";
+    if (pct >= 100) wrap.classList.add("done"); else wrap.classList.remove("done");
+  }
+
+  function fmtElapsed(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    return s < 60 ? (s + "s") : (Math.floor(s / 60) + "m" + (s % 60) + "s");
+  }
+
+  async function fetchDocRow(filename) {
+    const target = baseName(filename);
+    const body = { page: 1, page_size: 200, sort_field: "updated_at", sort_direction: "desc" };
+    const resp = await api("/documents/paginated", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const docs = (resp && resp.documents) ? resp.documents : [];
+    return docs.find((d) => baseName(d.file_path) === target) || null;
+  }
+
+  async function fetchPipeline() {
+    try { return await api("/documents/pipeline_status", { method: "GET" }); }
+    catch (_) { return null; }
+  }
+
+  function renderState(filename, found, pipeline, startedAt, errText) {
+    const elapsed = fmtElapsed(Date.now() - startedAt);
+    if (errText) {
+      return '<span class="badge warn">状态查询暂时失败</span>' +
+             '<span class="msg">' + esc(errText) + ' · 已用 ' + elapsed + '，正在重试…</span>';
+    }
+    let pipe = "";
+    if (pipeline && pipeline.busy) {
+      const cb = (pipeline.cur_batch != null) ? pipeline.cur_batch : "-";
+      const tb = (pipeline.batchs != null) ? pipeline.batchs : "-";
+      pipe = " · 流水线 " + esc(cb) + "/" + esc(tb) +
+             (pipeline.latest_message ? (" · " + esc(pipeline.latest_message)) : "");
+    }
+    if (!found) {
+      // No doc_status row yet: still in the parse phase
+      return '<span class="spinner spin-brand"></span>' +
+             '<span class="badge warn">解析中</span>' +
+             '<span class="msg">' + esc(baseName(filename)) + ' · 等待登记（' + elapsed + '）' + pipe + '</span>';
+    }
+    const st = String(found.status || "").toLowerCase();
+    const meta = STATUS_MAP[st] || { label: found.status || "未知", cls: "idle", terminal: false };
+    const spinner = meta.terminal ? "" : '<span class="spinner spin-brand"></span>';
+    let extra = "";
+    if (found.chunks_count != null) extra += " · chunks=" + esc(found.chunks_count);
+    let errHtml = "";
+    if (st === "failed" && found.error_msg) {
+      errHtml = '<div class="err-text" style="margin-top:8px;flex-basis:100%">' + esc(found.error_msg) + '</div>';
+    }
+    return spinner +
+      '<span class="badge ' + meta.cls + '">' + esc(meta.label) + '</span>' +
+      '<span class="msg">' + esc(baseName(found.file_path)) + extra + ' · 已用 ' + elapsed + pipe + '</span>' +
+      errHtml;
+  }
+
+  function startTracking(filename, resp) {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    const startedAt = Date.now();
+    const MAX_MS = 30 * 60 * 1000; // 30min safety cap; no more 90s freeze
+    const target = baseName(filename);
+
+    const tick = async () => {
+      let found = null, errText = null, pipeline = null;
+      try {
+        const results = await Promise.all([fetchDocRow(filename), fetchPipeline()]);
+        found = results[0];
+        pipeline = results[1];
+      } catch (e) {
+        errText = e.message; // transient (e.g. HTTP 500) -> show, keep polling
+      }
+      setUploadStatus(renderState(filename, found, pipeline, startedAt, errText));
+
+      const st = found ? String(found.status || "").toLowerCase() : "";
+      const isTerminal = (st === "processed" || st === "failed");
+      const timedOut = Date.now() - startedAt > MAX_MS;
+      if (!isTerminal && !timedOut) return;
+
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (timedOut && !isTerminal) {
+        setUploadStatus(renderState(filename, found, pipeline, startedAt, null) +
+          '<span class="msg"> · 已达最长跟踪时间，停止自动刷新</span>');
+        return;
+      }
+      // Terminal: write a prominent final result into #upload-out
+      if (st === "processed") {
+        $("upload-out").innerHTML =
+          '<span class="badge ok">✓ 处理完成</span>' +
+          '<div class="msg" style="margin-top:8px">' + esc(target) + ' 已成功入库' +
+          (found.chunks_count != null ? ('（chunks=' + esc(found.chunks_count) + '）') : '') +
+          '，可以在下方检索查询中使用。</div>' +
+          (resp && resp.track_id ? '<div class="msg">track_id: <code>' + esc(resp.track_id) + '</code></div>' : '');
+      } else {
+        $("upload-out").innerHTML =
+          '<span class="badge err">✗ 处理失败</span>' +
+          '<div class="msg" style="margin-top:8px">' + esc(target) + ' 处理失败。</div>' +
+          (found.error_msg ? '<div class="err-text" style="margin-top:6px">' + esc(found.error_msg) + '</div>' : '');
+      }
+    };
+    tick();
+    pollTimer = setInterval(tick, 2000);
+  }
+
+  function doUpload() {
+    const f = $("file").files[0];
+    if (!f) { $("upload-out").innerHTML = '<div class="err-text">请先选择文件。</div>'; return; }
+    const btn = $("btn-upload");
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> 上传中…';
+    $("upload-out").innerHTML = "";
+    setUploadStatus("");
+    showProgress(0);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/raganything/upload", true);
+    const headers = authHeaders({});
+    Object.keys(headers).forEach((k) => xhr.setRequestHeader(k, headers[k]));
+
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) {
+        showProgress(Math.round((e.loaded / e.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      showProgress(null);
+      let resp = null;
+      try { resp = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (_) { resp = xhr.responseText; }
+      btn.disabled = false;
+      btn.textContent = "上传并解析";
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const detail = (resp && resp.detail) ? resp.detail : (typeof resp === "string" ? resp : JSON.stringify(resp));
+        $("upload-out").innerHTML = '<div class="err-text">HTTP ' + xhr.status + '：' + esc(detail) + '</div>';
+        return;
+      }
+      const st = (resp && resp.status) ? resp.status : "unknown";
+      let cls = "err", note = "";
+      if (st === "success") { cls = "ok"; note = "已上传，后台解析中…"; }
+      else if (st === "duplicated") { cls = "warn"; note = "该文件已存在，下面展示其当前状态。"; }
+      else { cls = "err"; }
+      $("upload-out").innerHTML =
+        '<span class="badge ' + cls + '">' + esc(st) + '</span>' +
+        (resp && resp.message ? '<div class="msg" style="margin-top:8px">' + esc(resp.message) + '</div>' : '') +
+        (note ? '<div class="msg">' + esc(note) + '</div>' : '') +
+        (resp && resp.track_id ? '<div class="msg">track_id: <code>' + esc(resp.track_id) + '</code></div>' : '');
+      if (st === "success" || st === "duplicated") startTracking(f.name, resp);
+    };
+    xhr.onerror = () => {
+      showProgress(null);
+      $("upload-out").innerHTML = '<div class="err-text">网络错误：无法连接服务器。</div>';
+      btn.disabled = false;
+      btn.textContent = "上传并解析";
+    };
+    const fd = new FormData();
+    fd.append("file", f);
+    xhr.send(fd);
+  }
+
+  // ---- 查询 ----
+  async function doQuery() {
+    const q = ($("query").value || "").trim();
+    if (!q) { $("query-out").innerHTML = '<div class="err-text">请输入问题。</div>'; return; }
+    const btn = $("btn-query");
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> 查询中…';
+    $("query-out").innerHTML = '<span class="msg">检索并生成中，请稍候…</span>';
+    const body = { query: q, mode: $("mode").value };
+    const v = $("vlm").value;
+    if (v === "true") body.vlm_enhanced = true;
+    else if (v === "false") body.vlm_enhanced = false;
+    const t0 = Date.now();
+    try {
+      const resp = await api("/raganything/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const secs = ((Date.now() - t0) / 1000).toFixed(1);
+      $("query-out").innerHTML =
+        '<div class="msg" style="margin-bottom:8px">用时 ' + secs + 's · 模式 ' + esc(body.mode) +
+        (("vlm_enhanced" in body) ? (' · vlm=' + body.vlm_enhanced) : "") + '</div>' +
+        '<pre class="answer">' + esc(resp.answer) + '</pre>';
+    } catch (e) {
+      $("query-out").innerHTML = '<div class="err-text">' + esc(e.message) + '</div>';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "查询";
+    }
+  }
+
+  // ---- wire up ----
+  $("btn-info").addEventListener("click", refreshInfo);
+  $("btn-upload").addEventListener("click", doUpload);
+  $("btn-query").addEventListener("click", doQuery);
+  $("query").addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") doQuery();
+  });
+
+  refreshInfo();
+})();
+</script>
+</body>
+</html>

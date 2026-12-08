@@ -10,6 +10,8 @@ from fastapi.openapi.docs import (
     get_swagger_ui_oauth2_redirect_html,
 )
 import os
+import asyncio
+import traceback
 import re
 import logging
 import logging.config
@@ -54,6 +56,11 @@ from lightrag.api.routers.document_routes import (
 from lightrag.api.routers.query_routes import create_query_routes
 from lightrag.api.routers.graph_routes import create_graph_routes
 from lightrag.api.routers.ollama_api import OllamaAPI
+from lightrag.api.routers.raganything_routes import (
+    create_rag_anything_routes,
+    create_raganything_unavailable_routes,
+)
+from lightrag.api.raganything_integration import build_rag_anything
 
 from lightrag.utils import logger, set_verbose_debug
 from lightrag.kg.shared_storage import (
@@ -1102,6 +1109,40 @@ def create_app(args):
         logger.error(f"Failed to initialize LightRAG: {e}")
         raise
 
+    # RAGAnything (multimodal) — reuse the same rag instance and storages.
+    rag_anything = None
+    raganything_unavailable_reason = None
+    rag_anything_enabled = bool(getattr(args, "raganything_enabled", False))
+    rag_anything_semaphore = asyncio.Semaphore(
+        max(1, int(getattr(args, "raganything_max_concurrent", 1)))
+    )
+    if rag_anything_enabled:
+        try:
+            rag_anything = build_rag_anything(
+                rag,
+                parser=getattr(args, "raganything_parser", "mineru"),
+                enable_image=getattr(args, "raganything_enable_image", None),
+                parser_output_dir=getattr(
+                    args, "raganything_parser_output_dir", None
+                ),
+            )
+            logger.info(
+                "RAGAnything enabled "
+                f"(parser={rag_anything.config.parser}, "
+                f"image={rag_anything.config.enable_image_processing}, "
+                f"max_concurrent={getattr(args, 'raganything_max_concurrent', 1)})"
+            )
+        except ImportError as e:
+            raganything_unavailable_reason = str(e)
+            logger.warning(
+                f"RAGANYTHING_ENABLED is set but raganything is not importable "
+                f"({e}); mounting 503 fallback routes."
+            )
+        except Exception as e:
+            raganything_unavailable_reason = str(e)
+            logger.error(f"Failed to construct RAGAnything: {e}")
+            logger.error(traceback.format_exc())
+
     # Add routes
     app.include_router(
         create_document_routes(
@@ -1112,6 +1153,23 @@ def create_app(args):
     )
     app.include_router(create_query_routes(rag, api_key, args.top_k))
     app.include_router(create_graph_routes(rag, api_key))
+
+    # RAGAnything multimodal routes
+    if rag_anything is not None:
+        app.include_router(
+            create_rag_anything_routes(
+                rag_anything,
+                doc_manager,
+                api_key,
+                semaphore=rag_anything_semaphore,
+            )
+        )
+    elif rag_anything_enabled and raganything_unavailable_reason:
+        app.include_router(
+            create_raganything_unavailable_routes(
+                raganything_unavailable_reason, api_key
+            )
+        )
 
     # Add Ollama API routes
     ollama_api = OllamaAPI(rag, top_k=args.top_k, api_key=api_key)
