@@ -6,8 +6,12 @@ server already serves, so documents processed here land in the same storages
 """
 
 import asyncio
+import json
+import shutil
+import time
 import traceback
 from pathlib import Path
+from typing import Literal
 
 import aiofiles
 from fastapi import (
@@ -19,7 +23,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from lightrag.api.utils_api import get_combined_auth_dependency
@@ -33,6 +37,10 @@ from .document_routes import (
     sanitize_filename,
 )
 
+# AI: 本模块全部端点都挂在此 router 上，按用途分三组：
+# AI: 1) 完整流程：/upload（上传即解析+入库）、/query、/info、/ui
+# AI: 2) 仅解析：/parse、/parse/content_list、/parse/{parse_id} 及其资产下载
+# AI: 3) 审核后入库：/ingest
 router = APIRouter(prefix="/raganything", tags=["raganything"])
 
 # RAGAnything can ingest standalone images (vision path); DocumentManager's
@@ -48,6 +56,8 @@ _RAGANYTHING_IMAGE_EXTS = (
 )
 
 
+# AI: 查询请求：query 必填；mode 为 LightRAG 检索模式；
+# AI: vlm_enhanced / chunk_top_k 为可选覆盖项，None 表示沿用服务端默认策略。
 class RAGAnythingQueryRequest(BaseModel):
     query: str = Field(min_length=1, description="User question")
     mode: str = Field(default="mix", description="local/global/hybrid/naive/mix")
@@ -65,10 +75,12 @@ class RAGAnythingQueryRequest(BaseModel):
     )
 
 
+# AI: 查询响应：仅返回最终答案文本。
 class RAGAnythingQueryResponse(BaseModel):
     answer: str
 
 
+# AI: 能力探测响应：解析器类型与是否安装、视觉能力、图片处理、并发上限。
 class RAGAnythingInfoResponse(BaseModel):
     enabled: bool
     parser: str
@@ -78,6 +90,68 @@ class RAGAnythingInfoResponse(BaseModel):
     max_concurrent: int
 
 
+# AI: 解析提交响应：异步任务只回 parse_id 与初始状态，后续靠轮询。
+class ParseSubmitResponse(BaseModel):
+    """Returned by the parse-only submit endpoints (no ingestion)."""
+
+    parse_id: str
+    status: str
+
+
+# AI: 解析轮询响应：completed 时附带完整 content_list，失败时带 error。
+class ParseResultResponse(BaseModel):
+    """Returned by GET /raganything/parse/{parse_id}."""
+
+    status: str
+    doc_id: str | None = None
+    source_name: str | None = None
+    content_list: list[dict] | None = None
+    error: str | None = None
+
+
+# AI: 直接提交已解析结果：跳过解析，仅把 content_list 登记为已完成任务。
+class ContentListSubmitRequest(BaseModel):
+    """Accept an already-parsed content_list verbatim (skip parsing)."""
+
+    content_list: list[dict] = Field(
+        min_length=1, description="Pre-parsed content_list blocks"
+    )
+
+
+# AI: 入库请求：content_list 与 markdown 二选一；doc_id 为业务主键，
+# AI: file_source 用于引用溯源；mode 控制重复时跳过或先删后写；
+# AI: extra="forbid" 拒绝未知字段，避免参数拼错被静默忽略。
+class RAGAnythingIngestRequest(BaseModel):
+    """Ingest reviewed content. Provide exactly one of content_list/markdown."""
+
+    content_list: list[dict] | None = Field(
+        default=None, description="Reviewed content_list blocks"
+    )
+    markdown: str | None = Field(
+        default=None, description="Reviewed markdown body (text-only path)"
+    )
+    doc_id: str = Field(
+        min_length=1, description="Business document id (e.g. drawing_no_revision)"
+    )
+    file_source: str = Field(
+        min_length=1, description="Citation source id used for tracing"
+    )
+    mode: Literal["append", "replace"] = Field(
+        default="append",
+        description="append (skip if exists) or replace (delete old doc_id first)",
+    )
+    model_config = ConfigDict(extra="forbid")
+
+
+# AI: 入库响应：success / duplicated / failure 三态，均带 track_id 便于追踪。
+class RAGAnythingIngestResponse(BaseModel):
+    status: Literal["success", "duplicated", "failure"]
+    message: str
+    track_id: str
+    doc_id: str
+
+
+# AI: 后台任务：解析并入库单个文件，受共享信号量限制并发。
 async def _process_upload_job(
     rag_anything,
     rag,
@@ -94,6 +168,7 @@ async def _process_upload_job(
     our ``track_id`` so ``/documents/track_status/{track_id}`` can surface it.
     """
     async with semaphore:
+        # AI: 信号量限制同时运行的任务数，避免 MinerU / VLM 并发争抢资源。
         logger.info(f"[raganything] start {file_name} (track_id={track_id})")
         try:
             await rag_anything.process_document_complete(
@@ -113,9 +188,11 @@ async def _process_upload_job(
         except asyncio.CancelledError:
             raise
         except Exception as e:
+            # AI: 取消异常已在上面原样抛出；这里只处理真实失败并补充失败记录。
             logger.error(f"[raganything] failed {file_name}: {e}")
             logger.error(traceback.format_exc())
             try:
+                # AI: 额外以本任务的 track_id 写一条失败记录，供 /documents/track_status 查询。
                 file_size = file_path.stat().st_size if file_path.exists() else 0
                 await rag.apipeline_enqueue_error_documents(
                     [
@@ -132,6 +209,209 @@ async def _process_upload_job(
                 logger.error(traceback.format_exc())
 
 
+# --- Parse-only staging helpers -------------------------------------------
+# A parse-only job writes its result under <staging_root>/<parse_id>/ and never
+# touches the graph/vector stores. A later /raganything/ingest call is what
+# actually inserts content, after the third party has reviewed it.
+
+# AI: 解析任务状态机：pending -> running -> completed / failed，
+# AI: 状态持久化在 <stage_dir>/status.json，进程重启后仍可轮询。
+_PARSE_PENDING = "pending"
+_PARSE_RUNNING = "running"
+_PARSE_COMPLETED = "completed"
+_PARSE_FAILED = "failed"
+
+
+# AI: 计算解析暂存根目录：优先用配置项，否则落在 working_dir/parse_staging；
+# AI: expanduser/resolve 统一相对路径与 ~ 写法。
+def _parse_staging_root(rag) -> Path:
+    configured = getattr(global_args, "raganything_parse_staging_dir", None)
+    if configured:
+        return Path(configured).expanduser().resolve()
+    working_dir = getattr(rag, "working_dir", ".") or "."
+    return (Path(working_dir) / "parse_staging").resolve()
+
+
+# AI: 写状态文件：失败只记日志，不中断后台解析任务。
+def _write_parse_status(stage_dir: Path, data: dict) -> None:
+    try:
+        (stage_dir / "status.json").write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except Exception as e:
+        logger.error(f"[raganything] write parse status failed {stage_dir}: {e}")
+
+
+# AI: 读状态文件：不存在或解析失败均返回 None，由调用方视为任务不存在。
+def _read_parse_status(stage_dir: Path) -> dict | None:
+    status_path = stage_dir / "status.json"
+    if not status_path.exists():
+        return None
+    try:
+        return json.loads(status_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        logger.error(f"[raganything] read parse status failed {stage_dir}: {e}")
+        return None
+
+
+def _relocate_images_in_content_list(content_list, stage_dir: Path):
+    """Copy referenced images into <stage_dir>/images and rewrite img_path.
+
+    Keeps the review package self-contained so the reviewer can fetch every
+    image via /raganything/parse/{parse_id}/asset/... even after the parser's
+    own output directory is gone.
+    """
+    images_dir = stage_dir / "images"
+    relocated = []
+    for index, item in enumerate(content_list):
+        if not isinstance(item, dict):
+            relocated.append(item)
+            continue
+        new_item = dict(item)
+        img_path = new_item.get("img_path")
+        if img_path:
+            src = Path(str(img_path))
+            if src.exists() and src.is_file():
+                images_dir.mkdir(parents=True, exist_ok=True)
+                # AI: 序号前缀重命名，避免不同来源的同名图片在同一目录互相覆盖。
+                safe_name = f"{index:04d}_{src.name}"
+                dest = images_dir / safe_name
+                try:
+                    # AI: 解析器输出若已在暂存目录内，避免自己复制到自己。
+                    if src.resolve() != dest.resolve():
+                        shutil.copy2(src, dest)
+                    new_item["img_path"] = str(dest.resolve())
+                    new_item["asset"] = f"images/{safe_name}"
+                except Exception as e:
+                    logger.warning(f"[raganything] keep image {src} failed: {e}")
+            else:
+                logger.warning(
+                    f"[raganything] img_path not found, leaving as-is: {img_path}"
+                )
+        relocated.append(new_item)
+    return relocated
+
+
+def _prune_parse_staging(root: Path, ttl_days: int) -> None:
+    """Best-effort removal of staging dirs older than ``ttl_days``."""
+    if not ttl_days or ttl_days <= 0 or not root.exists():
+        return
+    # AI: 按目录 mtime 判断过期（86400 是一天的秒数），仅清理目录不删文件。
+    cutoff = time.time() - ttl_days * 86400
+    try:
+        for child in root.iterdir():
+            if not child.is_dir():
+                continue
+            try:
+                if child.stat().st_mtime < cutoff:
+                    shutil.rmtree(child, ignore_errors=True)
+            except OSError:
+                continue
+    except Exception as e:
+        logger.warning(f"[raganything] prune parse staging failed: {e}")
+
+
+async def _process_parse_job(
+    rag_anything,
+    semaphore: asyncio.Semaphore,
+    stage_dir: Path,
+    source_path: Path,
+) -> None:
+    """Background task: parse a file into content_list only (NO ingestion)."""
+    async with semaphore:
+        logger.info(f"[raganything] parse start {source_path} -> {stage_dir.name}")
+        existing = _read_parse_status(stage_dir) or {}
+        existing["status"] = _PARSE_RUNNING
+        _write_parse_status(stage_dir, existing)
+        try:
+            # AI: 先确保底层 LightRAG（存储/embedding）初始化成功，否则解析产物无法后续入库。
+            init = await rag_anything._ensure_lightrag_initialized()
+            if not init or not init.get("success"):
+                raise RuntimeError((init or {}).get("error", "RAGAnything init failed"))
+
+            # AI: 仅解析不入库：解析器原始产物写入 stage_dir/mineru_output，图片随后重定位。
+            content_list, doc_id = await rag_anything.parse_document(
+                str(source_path), output_dir=str(stage_dir / "mineru_output")
+            )
+            content_list = _relocate_images_in_content_list(content_list, stage_dir)
+            (stage_dir / "content_list.json").write_text(
+                json.dumps(content_list, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            _write_parse_status(
+                stage_dir,
+                {
+                    "status": _PARSE_COMPLETED,
+                    "doc_id": doc_id,
+                    "source_name": source_path.name,
+                    "created_at": existing.get("created_at", time.time()),
+                },
+            )
+            logger.info(
+                f"[raganything] parse completed {stage_dir.name}: "
+                f"{len(content_list)} blocks (not ingested)"
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"[raganything] parse failed {stage_dir.name}: {e}")
+            logger.error(traceback.format_exc())
+            _write_parse_status(
+                stage_dir,
+                {
+                    "status": _PARSE_FAILED,
+                    "error": str(e),
+                    "source_name": source_path.name,
+                    "created_at": existing.get("created_at", time.time()),
+                },
+            )
+
+
+# AI: 入库任务（content_list 路径）：审核过的结构化块交给 RAGAnything 写入图/向量库。
+async def _ingest_content_list_job(
+    rag_anything, content_list, file_source: str, doc_id: str, track_id: str
+) -> None:
+    try:
+        logger.info(
+            f"[raganything] ingest content_list doc_id={doc_id} track_id={track_id}"
+        )
+        await rag_anything.insert_content_list(
+            content_list, file_path=file_source, doc_id=doc_id
+        )
+        logger.info(f"[raganything] ingest content_list done doc_id={doc_id}")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.error(
+            f"[raganything] ingest content_list failed doc_id={doc_id}: {e}"
+        )
+        logger.error(traceback.format_exc())
+
+
+# AI: 入库任务（markdown 路径）：纯文本走 insert_text_content -> LightRAG.ainsert。
+async def _ingest_markdown_job(
+    rag, markdown: str, file_source: str, doc_id: str, track_id: str
+) -> None:
+    try:
+        from raganything.utils import insert_text_content
+    except Exception as e:
+        logger.error(f"[raganything] import insert_text_content failed: {e}")
+        return
+    try:
+        logger.info(
+            f"[raganything] ingest markdown doc_id={doc_id} track_id={track_id}"
+        )
+        await insert_text_content(
+            rag, input=markdown, ids=doc_id, file_paths=file_source
+        )
+        logger.info(f"[raganything] ingest markdown done doc_id={doc_id}")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.error(f"[raganything] ingest markdown failed doc_id={doc_id}: {e}")
+        logger.error(traceback.format_exc())
+
+
 def create_rag_anything_routes(
     rag_anything,
     doc_manager: DocumentManager,
@@ -140,7 +420,9 @@ def create_rag_anything_routes(
 ):
     """Register RAGAnything endpoints; mirror create_document_routes()."""
     combined_auth = get_combined_auth_dependency(api_key)
+    # AI: 复用 RAGAnything 内部的 LightRAG 实例，与 /documents 端点共享同一套存储。
     rag = rag_anything.lightrag
+    # AI: 未注入信号量时按 raganything_max_concurrent 创建，至少为 1。
     if semaphore is None:
         semaphore = asyncio.Semaphore(
             max(1, int(getattr(global_args, "raganything_max_concurrent", 1)))
@@ -160,6 +442,7 @@ def create_rag_anything_routes(
         state. On failure a row keyed by this ``track_id`` is written.
         """
         try:
+            # AI: 清洗文件名，去掉路径分隔符与危险字符，防止目录穿越。
             safe_filename = sanitize_filename(file.filename, doc_manager.input_dir)
             ext = Path(safe_filename).suffix.lower()
 
@@ -181,6 +464,7 @@ def create_rag_anything_routes(
 
             max_size = global_args.max_upload_size
             if max_size is not None and max_size > 0:
+                # AI: 第一道大小校验：客户端提供 size 时先行拦截，超限直接 413。
                 file_size = getattr(file, "size", None)
                 if file_size is not None and file_size > max_size:
                     raise HTTPException(
@@ -192,6 +476,7 @@ def create_rag_anything_routes(
                         ),
                     )
 
+            # AI: 幂等检查一：doc_status 中已有同名 file_path 视为重复提交。
             existing = await rag.doc_status.get_doc_by_file_path(safe_filename)
             if existing:
                 return InsertResponse(
@@ -203,6 +488,7 @@ def create_rag_anything_routes(
                     track_id=existing.get("track_id") or "",
                 )
 
+            # AI: 幂等检查二：输入目录已存在同名文件也返回 duplicated。
             file_path = doc_manager.input_dir / safe_filename
             if file_path.exists():
                 return InsertResponse(
@@ -216,6 +502,8 @@ def create_rag_anything_routes(
             bytes_written = 0
             chunk_size = 1024 * 1024
             needs_cleanup = False
+            # AI: 第二道大小校验：按 1MB 分块流式落盘并累计字节数，避免整文件读入内存；
+            # AI: 超限即停止并标记 needs_cleanup。
             async with aiofiles.open(file_path, "wb") as out_file:
                 while True:
                     chunk = await file.read(chunk_size)
@@ -230,6 +518,7 @@ def create_rag_anything_routes(
 
             if needs_cleanup:
                 try:
+                    # AI: 超限时删除半截文件，防止被后续 /documents/scan 当作正常文档。
                     file_path.unlink()
                 except Exception as cleanup_error:
                     logger.error(
@@ -244,6 +533,7 @@ def create_rag_anything_routes(
                     ),
                 )
 
+            # AI: 生成 raganything 前缀的 track_id，并把解析+入库交给后台任务执行。
             track_id = generate_track_id("raganything")
             background_tasks.add_task(
                 _process_upload_job,
@@ -277,6 +567,7 @@ def create_rag_anything_routes(
     )
     async def query(request: RAGAnythingQueryRequest):
         try:
+            # AI: 只透传调用方显式给出的覆盖项，未给则让服务端默认策略生效。
             kwargs = {}
             if request.vlm_enhanced is not None:
                 kwargs["vlm_enhanced"] = request.vlm_enhanced
@@ -289,10 +580,13 @@ def create_rag_anything_routes(
             # 8-16k window, so when the VLM path is active apply a tightened
             # profile. Explicit caller values still win; vlm_enhanced=False is
             # left completely untouched so plain text queries keep full context.
+            # AI: 判定是否真正走 VLM 增强：显式 False 关闭；未指定时看是否配置了视觉模型。
             vlm_active = (
                 request.vlm_enhanced is not False
                 and rag_anything.vision_model_func is not None
             )
+            # AI: VLM 生效时收紧实体/关系/总量 token 预算，避免小上下文模型溢出；
+            # AI: setdefault 保证调用方显式传值优先。
             if vlm_active:
                 if request.chunk_top_k is None:
                     kwargs["chunk_top_k"] = getattr(
@@ -327,6 +621,7 @@ def create_rag_anything_routes(
     )
     async def info():
         # check_parser_installation() shells out to `mineru --version` (sync).
+        # AI: 该检查会起子进程同步执行，放入线程池以免阻塞事件循环。
         installed = await run_in_threadpool(rag_anything.check_parser_installation)
         return RAGAnythingInfoResponse(
             enabled=True,
@@ -339,6 +634,7 @@ def create_rag_anything_routes(
             ),
         )
 
+    # AI: 静态 HTML 控制台；include_in_schema=False 表示不写入 OpenAPI 文档。
     @router.get("/ui", include_in_schema=False)
     async def ui():
         # Standalone HTML console for the RAGAnything endpoints. Served without
@@ -349,19 +645,312 @@ def create_rag_anything_routes(
             / "raganything_ui.html"
         )
 
+    # --- 仅解析接口（只解析，不入库）--------------------------------------
+    # 第三方调用这组接口，拿到完整的 content_list 供人工审核。
+    # 此处不写入图/向量存储；审核通过后才由 /raganything/ingest 执行入库。
+
+    # AI: 解析接口的文件类型校验，规则与 /upload 一致：图片看 MIME，其它看白名单。
+    def _validate_parse_filename(safe_filename: str, content_type: str | None) -> None:
+        ext = Path(safe_filename).suffix.lower()
+        if ext in _RAGANYTHING_IMAGE_EXTS:
+            if not (content_type or "").startswith("image/"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Image upload must have an image/* content type.",
+                )
+        elif not doc_manager.is_supported_file(safe_filename):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Unsupported file type. Supported: "
+                    f"{doc_manager.supported_extensions} or images "
+                    f"{_RAGANYTHING_IMAGE_EXTS}"
+                ),
+            )
+
+    @router.post(
+        "/parse",
+        response_model=ParseSubmitResponse,
+        dependencies=[Depends(combined_auth)],
+    )
+    async def parse_upload(
+        background_tasks: BackgroundTasks, file: UploadFile = File(...)
+    ):
+        """仅上传文件用于解析；返回 parse_id 供轮询。
+
+        解析器会生成完整的 content_list，写入暂存目录。
+        不会向图存储/向量存储写入任何内容。
+        """
+        try:
+            root = _parse_staging_root(rag)
+            root.mkdir(parents=True, exist_ok=True)
+
+            parse_id = generate_track_id("parse")
+            stage_dir = root / parse_id
+            # AI: 每个解析任务独立目录 <root>/<parse_id>/：source/ 放原件，
+            # AI: images/ 放重定位图片，mineru_output/ 放解析器原始产物。
+            source_dir = stage_dir / "source"
+            source_dir.mkdir(parents=True, exist_ok=True)
+
+            safe_filename = sanitize_filename(file.filename, source_dir)
+            _validate_parse_filename(safe_filename, file.content_type)
+
+            source_path = source_dir / safe_filename
+            max_size = global_args.max_upload_size
+            bytes_written = 0
+            chunk_size = 1024 * 1024
+            needs_cleanup = False
+            async with aiofiles.open(source_path, "wb") as out_file:
+                while True:
+                    chunk = await file.read(chunk_size)
+                    if not chunk:
+                        break
+                    if max_size is not None and max_size > 0:
+                        bytes_written += len(chunk)
+                        if bytes_written > max_size:
+                            needs_cleanup = True
+                            break
+                    await out_file.write(chunk)
+
+            if needs_cleanup:
+                # AI: 超限时整目录删除：任务尚未登记状态，无需保留任何残留。
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        f"File too large. Maximum size: "
+                        f"{max_size / 1024 / 1024:.1f}MB, uploaded: "
+                        f"{bytes_written / 1024 / 1024:.1f}MB"
+                    ),
+                )
+
+            _write_parse_status(
+                stage_dir,
+                {
+                    # AI: 先落 pending 再排队，保证调用方拿到 parse_id 后立即可轮询。
+                    "status": _PARSE_PENDING,
+                    "source_name": safe_filename,
+                    "created_at": time.time(),
+                },
+            )
+            background_tasks.add_task(
+                _process_parse_job, rag_anything, semaphore, stage_dir, source_path
+            )
+            return ParseSubmitResponse(parse_id=parse_id, status=_PARSE_PENDING)
+
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error /raganything/parse: {file.filename}: {e}")
+            logger.error(traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+
+    # AI: 不做解析，直接把外部结果落盘并登记为 completed，后续统一走 /ingest。
+    @router.post(
+        "/parse/content_list",
+        response_model=ParseSubmitResponse,
+        dependencies=[Depends(combined_auth)],
+    )
+    async def parse_content_list_submit(request: ContentListSubmitRequest):
+        """把外部已解析好的 content_list 原样接收，登记为已完成的任务。
+
+        当调用方已在别处产出可信的 content_list 时，可借此跳过重复解析。
+        内容原样存储（不做入库）。
+        """
+        try:
+            root = _parse_staging_root(rag)
+            root.mkdir(parents=True, exist_ok=True)
+            parse_id = generate_track_id("parse")
+            stage_dir = root / parse_id
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            (stage_dir / "content_list.json").write_text(
+                json.dumps(request.content_list, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            _write_parse_status(
+                stage_dir,
+                {
+                    "status": _PARSE_COMPLETED,
+                    "source_name": None,
+                    "created_at": time.time(),
+                },
+            )
+            return ParseSubmitResponse(parse_id=parse_id, status=_PARSE_COMPLETED)
+        except Exception as e:
+            logger.error(f"Error /raganything/parse/content_list: {e}")
+            logger.error(traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @router.get(
+        "/parse/{parse_id}",
+        response_model=ParseResultResponse,
+        dependencies=[Depends(combined_auth)],
+    )
+    async def get_parse(parse_id: str):
+        """轮询解析任务；完成时返回完整的 content_list。"""
+        root = _parse_staging_root(rag)
+        stage_dir = (root / parse_id).resolve()
+        # AI: 目录穿越防护：parse_id 含 ../ 时解析结果会跳出 root，直接视为不存在。
+        if not stage_dir.is_relative_to(root):
+            raise HTTPException(status_code=404, detail="Parse job not found")
+        status_data = _read_parse_status(stage_dir)
+        if status_data is None:
+            raise HTTPException(status_code=404, detail="Parse job not found")
+
+        status = status_data.get("status")
+        content_list = None
+        if status == _PARSE_COMPLETED:
+            # AI: 仅 completed 才回读 content_list；读失败只记日志并返回 None。
+            cl_path = stage_dir / "content_list.json"
+            if cl_path.exists():
+                try:
+                    content_list = json.loads(cl_path.read_text(encoding="utf-8"))
+                except Exception as e:
+                    logger.error(
+                        f"[raganything] read content_list failed {parse_id}: {e}"
+                    )
+        return ParseResultResponse(
+            status=status,
+            doc_id=status_data.get("doc_id"),
+            source_name=status_data.get("source_name"),
+            content_list=content_list,
+            error=status_data.get("error"),
+        )
+
+    @router.get(
+        "/parse/{parse_id}/asset/{asset_path:path}",
+        dependencies=[Depends(combined_auth)],
+    )
+    async def get_parse_asset(parse_id: str, asset_path: str):
+        """从解析暂存任务目录返回解析产物（如图片）。"""
+        root = _parse_staging_root(rag)
+        stage_dir = (root / parse_id).resolve()
+        if not stage_dir.is_relative_to(root):
+            raise HTTPException(status_code=404, detail="Parse job not found")
+        # AI: 同样做穿越防护，并要求目标必须是已存在的普通文件。
+        target = (stage_dir / asset_path).resolve()
+        if not target.is_relative_to(stage_dir) or not target.is_file():
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return FileResponse(target)
+
+    # --- 入库接口（第三方审核通过后）--------------------------------------
+
+    @router.post(
+        "/ingest",
+        response_model=RAGAnythingIngestResponse,
+        dependencies=[Depends(combined_auth)],
+    )
+    async def ingest(
+        background_tasks: BackgroundTasks, request: RAGAnythingIngestRequest
+    ):
+        """把审核后的内容写入 LightRAG（图存储 + 向量存储）。
+
+        接受 ``content_list`` 或 ``markdown``（二者只能给一个）。关联使用调用方
+        的业务 ``doc_id``，而不是解析返回的内容哈希 id（审核过程中内容一旦被
+        编辑，该哈希 id 就会变化）。
+        """
+        try:
+            # AI: 二选一校验：同时给出或都为空都非法（两者异或必须为真）。
+            has_content_list = request.content_list is not None
+            has_markdown = bool(request.markdown and request.markdown.strip())
+            if has_content_list == has_markdown:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Provide exactly one of 'content_list' or 'markdown'.",
+                )
+
+            # AI: 双路查重：按业务 doc_id 查一次，按引用来源 file_source 再查一次。
+            doc_id = request.doc_id
+            existing = await rag.doc_status.get_by_id(doc_id)
+            existing_by_path = None
+            try:
+                existing_by_path = await rag.doc_status.get_doc_by_file_path(
+                    request.file_source
+                )
+            except Exception:
+                existing_by_path = None
+
+            if request.mode == "append" and (existing or existing_by_path):
+                found = existing or existing_by_path or {}
+                return RAGAnythingIngestResponse(
+                    status="duplicated",
+                    message=(
+                        f"Document '{doc_id}' already exists "
+                        f"(status: {found.get('status', 'unknown')}). "
+                        "Use mode='replace' to overwrite."
+                    ),
+                    track_id=found.get("track_id") or "",
+                    doc_id=doc_id,
+                )
+
+            # AI: replace 语义：先删旧文档再入库，避免同一 doc_id 出现重复块。
+            if request.mode == "replace" and existing:
+                logger.info(f"[raganything] replace: deleting existing {doc_id}")
+                await rag.adelete_by_doc_id(doc_id)
+
+            try:
+                # AI: 借入库时机做一次暂存目录清理（TTL 默认 7 天），失败不影响主流程。
+                ttl = int(
+                    getattr(global_args, "raganything_parse_staging_ttl_days", 7) or 0
+                )
+                _prune_parse_staging(_parse_staging_root(rag), ttl)
+            except Exception as prune_error:
+                logger.warning(f"[raganything] staging prune skipped: {prune_error}")
+
+            track_id = generate_track_id("raganything")
+            # AI: 按入参类型选择后台任务：结构化块走 RAGAnything，纯文本直接走 LightRAG。
+            if has_content_list:
+                background_tasks.add_task(
+                    _ingest_content_list_job,
+                    rag_anything,
+                    request.content_list,
+                    request.file_source,
+                    doc_id,
+                    track_id,
+                )
+            else:
+                background_tasks.add_task(
+                    _ingest_markdown_job,
+                    rag,
+                    request.markdown,
+                    request.file_source,
+                    doc_id,
+                    track_id,
+                )
+
+            return RAGAnythingIngestResponse(
+                status="success",
+                message=(
+                    f"Document '{doc_id}' queued for ingestion. "
+                    "Processing continues in the background."
+                ),
+                track_id=track_id,
+                doc_id=doc_id,
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error /raganything/ingest: {e}")
+            logger.error(traceback.format_exc())
+            raise HTTPException(status_code=500, detail=str(e))
+
     return router
 
 
 def create_raganything_unavailable_routes(reason: str, api_key: str | None = None):
     """Mount 503 stubs when RAGAnything is enabled but not importable."""
+    # AI: 依赖缺失时仍注册同名路由并返回 503 而不是 404，
+    # AI: 让调用方明确知道功能被禁用。
     r = APIRouter(prefix="/raganything", tags=["raganything"])
     combined_auth = get_combined_auth_dependency(api_key)
 
+    # AI: 统一的 503 处理器，detail 中携带不可用原因。
     async def _unavailable():
         raise HTTPException(
             status_code=503, detail=f"RAGAnything unavailable: {reason}"
         )
 
+    # AI: 仅覆盖主流程三个端点；解析/入库接口在依赖缺失时本就不会挂载。
     for path, method in (("/upload", "POST"), ("/query", "POST"), ("/info", "GET")):
         r.add_api_route(
             path,

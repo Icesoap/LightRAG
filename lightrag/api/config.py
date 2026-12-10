@@ -490,6 +490,14 @@ def parse_args() -> argparse.Namespace:
     args.raganything_max_concurrent = get_env_value(
         "RAGANYTHING_MAX_CONCURRENT", 1, int
     )
+    # Parse-only staging dir (None => <working_dir>/parse_staging) and TTL for
+    # best-effort cleanup of stale parse jobs.
+    args.raganything_parse_staging_dir = get_env_value(
+        "RAGANYTHING_PARSE_STAGING_DIR", None
+    )
+    args.raganything_parse_staging_ttl_days = get_env_value(
+        "RAGANYTHING_PARSE_STAGING_TTL_DAYS", 7, int
+    )
 
     # Vision-safe retrieval profile applied only to vlm_enhanced queries. The
     # default QueryParam budgets (150k entity/relation tokens, 5M total) assume a
