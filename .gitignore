@@ -15,6 +15,13 @@ venv/
 .env
 .env.backup.*
 
+# CDC stack local secrets & runtime
+/cdc/.env.cdc
+/cdc/runtime/
+# Real connector/routing configs (only *.properties.example are committed)
+/cdc/collector/config/*.properties
+/cdc/consumer/config/routes.properties
+
 # Generated Docker Compose files (output of setup wizard)
 docker-compose.*.yml
 
