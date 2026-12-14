@@ -10,6 +10,7 @@ import json
 import shutil
 import time
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -27,7 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from lightrag.api.utils_api import get_combined_auth_dependency
-from lightrag.utils import generate_track_id, logger
+from lightrag.base import DocStatus
+from lightrag.utils import compute_mdhash_id, generate_track_id, logger
 
 from ..config import global_args
 from .document_routes import (
@@ -122,13 +124,21 @@ class ContentListSubmitRequest(BaseModel):
 # AI: file_source 用于引用溯源；mode 控制重复时跳过或先删后写；
 # AI: extra="forbid" 拒绝未知字段，避免参数拼错被静默忽略。
 class RAGAnythingIngestRequest(BaseModel):
-    """Ingest reviewed content. Provide exactly one of content_list/markdown."""
+    """Ingest reviewed content. Provide exactly one of content_list/markdown/bom."""
 
     content_list: list[dict] | None = Field(
         default=None, description="Reviewed content_list blocks"
     )
     markdown: str | None = Field(
         default=None, description="Reviewed markdown body (text-only path)"
+    )
+    bom: dict | None = Field(
+        default=None,
+        description=(
+            "Structured BOM tree: {root?, nodes[], edges[], metadata?}. "
+            "Ingested via insert_custom_kg -> Neo4j (nodes+edges with "
+            "qty/rev/position preserved as graph edge properties)."
+        ),
     )
     doc_id: str = Field(
         min_length=1, description="Business document id (e.g. drawing_no_revision)"
@@ -409,6 +419,173 @@ async def _ingest_markdown_job(
         raise
     except Exception as e:
         logger.error(f"[raganything] ingest markdown failed doc_id={doc_id}: {e}")
+        logger.error(traceback.format_exc())
+
+
+# AI: BOM 树（nodes/edges/root/metadata）-> insert_custom_kg 所需的 custom_kg。
+# AI: 每个节点落一个 chunk 保证溯源；entity/relation 的 source_id 指向唯一 chunk。
+def _bom_to_custom_kg(
+    bom: dict, doc_id: str, file_source: str
+) -> tuple[dict, list[str], list[str], list[list[str]], str, int]:
+    nodes = list(bom.get("nodes") or [])
+    edges = bom.get("edges") or []
+    metadata = bom.get("metadata") or {}
+    if not nodes:
+        raise ValueError("bom.nodes must be a non-empty list")
+
+    node_by_id: dict[str, dict] = {str(n["id"]): n for n in nodes}
+
+    # AI: root 若被边引用却不在 nodes 中，补一个 Product 节点，保证两端都有 chunk。
+    root = bom.get("root")
+    if root and str(root) not in node_by_id:
+        root_id = str(root)
+        referenced = any(
+            str(e.get("parent")) == root_id or str(e.get("child")) == root_id
+            for e in edges
+        )
+        if referenced:
+            synth = {"id": root_id, "name": root_id, "type": "Product", "attrs": {}}
+            nodes = [synth, *nodes]
+            node_by_id[root_id] = synth
+
+    # AI: metadata 的标量键（source_company / product_model 等）合并进节点供透传。
+    meta_scalars = {
+        k: v for k, v in metadata.items() if isinstance(v, (str, int, float, bool))
+    }
+
+    chunks: list[dict] = []
+    entities: list[dict] = []
+    chunk_ids: list[str] = []
+    entity_names: list[str] = []
+    summary_parts: list[str] = []
+
+    for idx, node in enumerate(nodes):
+        node_id = str(node["id"])
+        name = str(node.get("name", node_id))
+        ntype = str(node.get("type", "UNKNOWN"))
+        attrs = node.get("attrs") or {}
+        attrs_text = json.dumps(attrs, ensure_ascii=False) if attrs else ""
+        # 用 doc_id 前缀保证不同文档的同名节点 chunk_id 不冲突（删除按块生效）。
+        content = f"[{doc_id}] {node_id} {name} ({ntype}) {attrs_text}".strip()
+
+        chunks.append(
+            {
+                "content": content,
+                "source_id": node_id,
+                "chunk_order_index": idx,
+                "file_path": file_source,
+            }
+        )
+        chunk_ids.append(compute_mdhash_id(content, prefix="chunk-"))
+        summary_parts.append(content)
+
+        entity = {
+            "entity_name": node_id,
+            "entity_type": ntype,
+            "description": f"{name} {attrs_text}".strip(),
+            "source_id": node_id,
+            "file_path": file_source,
+        }
+        entity.update(meta_scalars)
+        entities.append(entity)
+        entity_names.append(node_id)
+
+    relationships: list[dict] = []
+    relation_pairs: list[list[str]] = []
+    for edge in edges:
+        parent = str(edge["parent"])
+        child = str(edge["child"])
+        relation = str(edge.get("relation", "RELATED_TO"))
+        qty = edge.get("qty", 1)
+        source_ref = (
+            parent
+            if parent in node_by_id
+            else (child if child in node_by_id else "UNKNOWN")
+        )
+        rel = {
+            "src_id": parent,
+            "tgt_id": child,
+            "description": relation,
+            "keywords": relation,
+            "weight": qty if isinstance(qty, (int, float)) else 1.0,
+            "source_id": source_ref,
+            "file_path": file_source,
+        }
+        # AI: qty/rev/position 原样透传，由 insert_custom_kg 落到图边属性。
+        for extra_key in ("qty", "rev", "position"):
+            if edge.get(extra_key) is not None:
+                rel[extra_key] = edge[extra_key]
+        relationships.append(rel)
+        relation_pairs.append([parent, child])
+
+    custom_kg = {
+        "chunks": chunks,
+        "entities": entities,
+        "relationships": relationships,
+    }
+    summary = "\n".join(summary_parts)
+    return custom_kg, chunk_ids, entity_names, relation_pairs, summary, len(summary)
+
+
+# AI: 入库任务（bom 路径）：结构化 BOM 走 insert_custom_kg；再补登记
+# doc_status/full_entities/full_relations，使 append 查重与 replace 覆盖生效。
+async def _ingest_bom_job(
+    rag, bom: dict, doc_id: str, file_source: str, track_id: str
+) -> None:
+    try:
+        (
+            custom_kg,
+            chunk_ids,
+            entity_names,
+            relation_pairs,
+            summary,
+            summary_len,
+        ) = _bom_to_custom_kg(bom, doc_id, file_source)
+        logger.info(
+            f"[raganything] ingest bom doc_id={doc_id} track_id={track_id} "
+            f"nodes={len(entity_names)} edges={len(relation_pairs)}"
+        )
+        await rag.ainsert_custom_kg(custom_kg, full_doc_id=doc_id)
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        await rag.doc_status.upsert(
+            {
+                doc_id: {
+                    "status": DocStatus.PROCESSED,
+                    "chunks_list": chunk_ids,
+                    "chunks_count": len(chunk_ids),
+                    "content_summary": summary,
+                    "content_length": summary_len,
+                    "file_path": file_source,
+                    "track_id": track_id,
+                    "created_at": now_iso,
+                    "updated_at": now_iso,
+                }
+            }
+        )
+        if entity_names:
+            await rag.full_entities.upsert(
+                {
+                    doc_id: {
+                        "entity_names": entity_names,
+                        "count": len(entity_names),
+                    }
+                }
+            )
+        if relation_pairs:
+            await rag.full_relations.upsert(
+                {
+                    doc_id: {
+                        "relation_pairs": relation_pairs,
+                        "count": len(relation_pairs),
+                    }
+                }
+            )
+        logger.info(f"[raganything] ingest bom done doc_id={doc_id}")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.error(f"[raganything] ingest bom failed doc_id={doc_id}: {e}")
         logger.error(traceback.format_exc())
 
 
@@ -845,18 +1022,23 @@ def create_rag_anything_routes(
     ):
         """把审核后的内容写入 LightRAG（图存储 + 向量存储）。
 
-        接受 ``content_list`` 或 ``markdown``（二者只能给一个）。关联使用调用方
-        的业务 ``doc_id``，而不是解析返回的内容哈希 id（审核过程中内容一旦被
-        编辑，该哈希 id 就会变化）。
+        接受 ``content_list`` / ``markdown`` / ``bom``（三者只能给一个）。关联使用
+        调用方的业务 ``doc_id``，而不是解析返回的内容哈希 id（审核过程中内容一旦被
+        编辑，该哈希 id 就会变化）。``bom`` 为结构化 BOM 树，经 ``insert_custom_kg``
+        写入原生图（节点 + 带 qty/rev/position 的边）。
         """
         try:
-            # AI: 二选一校验：同时给出或都为空都非法（两者异或必须为真）。
+            # AI: 三选一校验：content_list / markdown / bom 必须恰好给一个。
             has_content_list = request.content_list is not None
             has_markdown = bool(request.markdown and request.markdown.strip())
-            if has_content_list == has_markdown:
+            has_bom = request.bom is not None
+            if sum([has_content_list, has_markdown, has_bom]) != 1:
                 raise HTTPException(
                     status_code=400,
-                    detail="Provide exactly one of 'content_list' or 'markdown'.",
+                    detail=(
+                        "Provide exactly one of 'content_list', 'markdown', "
+                        "or 'bom'."
+                    ),
                 )
 
             # AI: 双路查重：按业务 doc_id 查一次，按引用来源 file_source 再查一次。
@@ -898,7 +1080,8 @@ def create_rag_anything_routes(
                 logger.warning(f"[raganything] staging prune skipped: {prune_error}")
 
             track_id = generate_track_id("raganything")
-            # AI: 按入参类型选择后台任务：结构化块走 RAGAnything，纯文本直接走 LightRAG。
+            # AI: 按入参类型选择后台任务：结构化 BOM 走 insert_custom_kg，
+            # 结构化块走 RAGAnything，纯文本直接走 LightRAG。
             if has_content_list:
                 background_tasks.add_task(
                     _ingest_content_list_job,
@@ -906,6 +1089,15 @@ def create_rag_anything_routes(
                     request.content_list,
                     request.file_source,
                     doc_id,
+                    track_id,
+                )
+            elif has_bom:
+                background_tasks.add_task(
+                    _ingest_bom_job,
+                    rag,
+                    request.bom,
+                    doc_id,
+                    request.file_source,
                     track_id,
                 )
             else:

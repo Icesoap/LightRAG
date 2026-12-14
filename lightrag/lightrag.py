@@ -2400,6 +2400,28 @@ class LightRAG:
         full_doc_id: str = None,
     ) -> None:
         update_storage = False
+        # Keys consumed by this method; any other scalar keys supplied by the
+        # caller are passed through as graph node/edge properties (e.g.
+        # source_company, product_model, qty, rev, position).
+        _entity_reserved = {
+            "entity_name",
+            "entity_type",
+            "description",
+            "source_id",
+            "file_path",
+            "created_at",
+            "entity_id",
+        }
+        _relationship_reserved = {
+            "src_id",
+            "tgt_id",
+            "description",
+            "keywords",
+            "weight",
+            "source_id",
+            "file_path",
+            "created_at",
+        }
         try:
             # Insert chunks into vector storage
             all_chunks_data: dict[str, dict[str, str]] = {}
@@ -2454,7 +2476,7 @@ class LightRAG:
                     )
 
                 # Prepare node data
-                node_data: dict[str, str] = {
+                node_data: dict[str, Any] = {
                     "entity_id": entity_name,
                     "entity_type": entity_type,
                     "description": description,
@@ -2462,6 +2484,13 @@ class LightRAG:
                     "file_path": file_path,
                     "created_at": int(time.time()),
                 }
+                # Passthrough caller-supplied scalar attributes (e.g. source_company)
+                # as graph node properties so they are filterable at query time.
+                for _k, _v in entity_data.items():
+                    if _k not in _entity_reserved and isinstance(
+                        _v, (str, int, float, bool)
+                    ):
+                        node_data[_k] = _v
                 # Insert node data into the knowledge graph
                 await self.chunk_entity_relation_graph.upsert_node(
                     entity_name, node_data=node_data
@@ -2505,18 +2534,28 @@ class LightRAG:
                             },
                         )
 
+                # Passthrough caller-supplied scalar attributes (e.g. qty/rev/
+                # position) as graph edge properties so they are filterable via
+                # Cypher/SPARQL (deterministic BOM queries).
+                graph_edge_data: dict[str, Any] = {
+                    "weight": weight,
+                    "description": description,
+                    "keywords": keywords,
+                    "source_id": source_id,
+                    "file_path": file_path,
+                    "created_at": int(time.time()),
+                }
+                for _k, _v in relationship_data.items():
+                    if _k not in _relationship_reserved and isinstance(
+                        _v, (str, int, float, bool)
+                    ):
+                        graph_edge_data[_k] = _v
+
                 # Insert edge into the knowledge graph
                 await self.chunk_entity_relation_graph.upsert_edge(
                     src_id,
                     tgt_id,
-                    edge_data={
-                        "weight": weight,
-                        "description": description,
-                        "keywords": keywords,
-                        "source_id": source_id,
-                        "file_path": file_path,
-                        "created_at": int(time.time()),
-                    },
+                    edge_data=graph_edge_data,
                 )
 
                 edge_data: dict[str, str] = {
