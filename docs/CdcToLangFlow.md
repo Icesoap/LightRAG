@@ -234,7 +234,7 @@ flow 内部：按 `file_path` 取文件 → 解析为 `content_list` / `markdown
 
 ```
 POST /raganything/ingest   Header: X-API-Key: <LIGHTRAG_API_KEY>
-Body: {content_list|markdown|bom, doc_id, file_source, mode: "replace"}
+Body: {content_list|markdown|bom, unique_id, file_source, mode: "replace"}
 ```
 
 **兼容性**：`RAGAnythingIngestRequest` 为 `extra="forbid"`，不接受 `content_hash/metadata/intent`。首期把追溯信息编码进 `file_source`：
@@ -245,7 +245,7 @@ cdc://erp_oracle/APP/DOCUMENTS/DOC-123?hash=sha256:...&v=12
 
 **异步入库语义**：ingest 返回 2xx 只代表入队。要确认真正成功：
 - 推荐 flow 轮询到 `PROCESSED` 再返回 200；或
-- 消费者开启 `CDC_VERIFY_INGEST`，用 `POST /documents/paginated` 扫描 `id==doc_id` 的状态直到 `PROCESSED`。
+- 消费者开启 `CDC_VERIFY_INGEST`，用 `POST /documents/paginated` 扫描 `id==unique_id` 的状态直到 `PROCESSED`。
 - 不要只依赖 `/documents/track_status/{track_id}`（content_list 分支未透传 track_id）。
 
 删除路径：消费者直接 `DELETE /documents/delete_document`（无需解析）；返回 `deletion_started|busy|not_allowed`。
@@ -294,7 +294,7 @@ Oracle 与 SQL Server 的 preflight 脚本见 `cdc/sql/oracle-preflight.sql`、`
 | 方案 | 做法 | 改动 |
 |---|---|---|
 | A（首期推荐） | `content_hash/version/source` 编码进 `file_source`；flow 内剥离非 ingest 字段 | 零后端改动 |
-| B | 元数据放 flow 内部变量/外部表，ingest 只收 `doc_id/file_source/mode` | 零后端改动 |
+| B | 元数据放 flow 内部变量/外部表，ingest 只收 `unique_id/file_source/mode` | 零后端改动 |
 | C（可选） | 给 `RAGAnythingIngestRequest` 加可选 `content_hash/metadata/intent`，落 `doc_status.metadata`，hash 相同提前返回 `duplicated` | 小，需回归 |
 
 另两个必须知晓的行为：
@@ -309,7 +309,7 @@ Oracle 与 SQL Server 的 preflight 脚本见 `cdc/sql/oracle-preflight.sql`、`
 4. 起 `cdc-collector`，`/healthz` 两 connector running；offset 卷生成 `offsets.dat` + `schema-history.dat`。
 5. 源库插入一条文档指针记录 → collector 日志 `op=c` → 队列 +1 → consumer 转发 LangFlow。
 6. LangFlow 运行记录显示 flow 调 `/raganything/ingest` 返回 `success`。
-7. `POST /documents/paginated` 按 `doc_id` 查到 `PROCESSED`；`POST /raganything/query` 能检索新内容。
+7. `POST /documents/paginated` 按 `unique_id` 查到 `PROCESSED`；`POST /raganything/query` 能检索新内容。
 8. 更新该行 → `op=u`，`mode=replace` 生效、无重复块。
 9. 删除该行 → `op=d`，删除接口 `deletion_started`，文档最终消失。
 10. 故障演练：停 LangFlow → `q.cdc.retry` → 上限后 DLQ → 恢复后回灌成功。

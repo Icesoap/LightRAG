@@ -120,7 +120,7 @@ class ContentListSubmitRequest(BaseModel):
     )
 
 
-# AI: 入库请求：content_list 与 markdown 二选一；doc_id 为业务主键，
+# AI: 入库请求：content_list 与 markdown 二选一；unique_id 为业务主键，
 # AI: file_source 用于引用溯源；mode 控制重复时跳过或先删后写；
 # AI: extra="forbid" 拒绝未知字段，避免参数拼错被静默忽略。
 class RAGAnythingIngestRequest(BaseModel):
@@ -130,17 +130,18 @@ class RAGAnythingIngestRequest(BaseModel):
         default=None, description="Reviewed content_list blocks"
     )
     markdown: str | None = Field(
-        default=None, description="Reviewed markdown body (text-only path)"
+        default=None,
+        description="Reviewed markdown body (text-only path)",
     )
     bom: dict | None = Field(
         default=None,
         description=(
-            "Structured BOM tree: {root?, nodes[], edges[], metadata?}. "
-            "Ingested via insert_custom_kg -> Neo4j (nodes+edges with "
-            "qty/rev/position preserved as graph edge properties)."
+            "Structured BOM tree: {nodes[], edges[], metadata?}. "
+            "Ingested via insert_custom_kg -> Neo4j (nodes with unique_id/"
+            "description; edges with position preserved as graph properties)."
         ),
     )
-    doc_id: str = Field(
+    unique_id: str = Field(
         min_length=1, description="Business document id (e.g. drawing_no_revision)"
     )
     file_source: str = Field(
@@ -148,7 +149,7 @@ class RAGAnythingIngestRequest(BaseModel):
     )
     mode: Literal["append", "replace"] = Field(
         default="append",
-        description="append (skip if exists) or replace (delete old doc_id first)",
+        description="append (skip if exists) or replace (delete old unique_id first)",
     )
     model_config = ConfigDict(extra="forbid")
 
@@ -158,7 +159,7 @@ class RAGAnythingIngestResponse(BaseModel):
     status: Literal["success", "duplicated", "failure"]
     message: str
     track_id: str
-    doc_id: str
+    unique_id: str
 
 
 # AI: 后台任务：解析并入库单个文件，受共享信号量限制并发。
@@ -422,7 +423,7 @@ async def _ingest_markdown_job(
         logger.error(traceback.format_exc())
 
 
-# AI: BOM 树（nodes/edges/root/metadata）-> insert_custom_kg 所需的 custom_kg。
+# AI: BOM 树（nodes/edges/metadata）-> insert_custom_kg 所需的 custom_kg。
 # AI: 每个节点落一个 chunk 保证溯源；entity/relation 的 source_id 指向唯一 chunk。
 def _bom_to_custom_kg(
     bom: dict, doc_id: str, file_source: str
@@ -433,20 +434,7 @@ def _bom_to_custom_kg(
     if not nodes:
         raise ValueError("bom.nodes must be a non-empty list")
 
-    node_by_id: dict[str, dict] = {str(n["id"]): n for n in nodes}
-
-    # AI: root 若被边引用却不在 nodes 中，补一个 Product 节点，保证两端都有 chunk。
-    root = bom.get("root")
-    if root and str(root) not in node_by_id:
-        root_id = str(root)
-        referenced = any(
-            str(e.get("parent")) == root_id or str(e.get("child")) == root_id
-            for e in edges
-        )
-        if referenced:
-            synth = {"id": root_id, "name": root_id, "type": "Product", "attrs": {}}
-            nodes = [synth, *nodes]
-            node_by_id[root_id] = synth
+    node_by_id: dict[str, dict] = {str(n["unique_id"]): n for n in nodes}
 
     # AI: metadata 的标量键（source_company / product_model 等）合并进节点供透传。
     meta_scalars = {
@@ -460,13 +448,13 @@ def _bom_to_custom_kg(
     summary_parts: list[str] = []
 
     for idx, node in enumerate(nodes):
-        node_id = str(node["id"])
-        name = str(node.get("name", node_id))
+        node_id = str(node["unique_id"])
+        desc = str(node.get("description") or node_id)
         ntype = str(node.get("type", "UNKNOWN"))
         attrs = node.get("attrs") or {}
         attrs_text = json.dumps(attrs, ensure_ascii=False) if attrs else ""
         # 用 doc_id 前缀保证不同文档的同名节点 chunk_id 不冲突（删除按块生效）。
-        content = f"[{doc_id}] {node_id} {name} ({ntype}) {attrs_text}".strip()
+        content = f"[{doc_id}] {node_id} {desc} ({ntype}) {attrs_text}".strip()
 
         chunks.append(
             {
@@ -482,7 +470,7 @@ def _bom_to_custom_kg(
         entity = {
             "entity_name": node_id,
             "entity_type": ntype,
-            "description": f"{name} {attrs_text}".strip(),
+            "description": f"{desc} {attrs_text}".strip(),
             "source_id": node_id,
             "file_path": file_source,
         }
@@ -493,30 +481,30 @@ def _bom_to_custom_kg(
     relationships: list[dict] = []
     relation_pairs: list[list[str]] = []
     for edge in edges:
-        parent = str(edge["parent"])
-        child = str(edge["child"])
-        relation = str(edge.get("relation", "RELATED_TO"))
-        qty = edge.get("qty", 1)
+        # AI: 关系方向为 子 BELONGS_TO 父（src=子节点，tgt=父节点）。
+        child = str(edge["src_id"])
+        parent = str(edge["tgt_id"])
+        # AI: 关系名取 edge.relation，缺省为 BELONGS_TO。
+        relation = str(edge.get("relation") or "BELONGS_TO")
         source_ref = (
-            parent
-            if parent in node_by_id
-            else (child if child in node_by_id else "UNKNOWN")
+            child
+            if child in node_by_id
+            else (parent if parent in node_by_id else "UNKNOWN")
         )
         rel = {
-            "src_id": parent,
-            "tgt_id": child,
+            "src_id": child,
+            "tgt_id": parent,
             "description": relation,
             "keywords": relation,
-            "weight": qty if isinstance(qty, (int, float)) else 1.0,
+            "weight": 1.0,
             "source_id": source_ref,
             "file_path": file_source,
         }
-        # AI: qty/rev/position 原样透传，由 insert_custom_kg 落到图边属性。
-        for extra_key in ("qty", "rev", "position"):
-            if edge.get(extra_key) is not None:
-                rel[extra_key] = edge[extra_key]
+        # AI: position 原样透传，由 insert_custom_kg 落到图边属性。
+        if edge.get("position") is not None:
+            rel["position"] = edge["position"]
         relationships.append(rel)
-        relation_pairs.append([parent, child])
+        relation_pairs.append([child, parent])
 
     custom_kg = {
         "chunks": chunks,
@@ -1023,9 +1011,9 @@ def create_rag_anything_routes(
         """把审核后的内容写入 LightRAG（图存储 + 向量存储）。
 
         接受 ``content_list`` / ``markdown`` / ``bom``（三者只能给一个）。关联使用
-        调用方的业务 ``doc_id``，而不是解析返回的内容哈希 id（审核过程中内容一旦被
+        调用方的业务 ``unique_id``，而不是解析返回的内容哈希 id（审核过程中内容一旦被
         编辑，该哈希 id 就会变化）。``bom`` 为结构化 BOM 树，经 ``insert_custom_kg``
-        写入原生图（节点 + 带 qty/rev/position 的边）。
+        写入原生图（节点 + 带 position 的边）。
         """
         try:
             # AI: 三选一校验：content_list / markdown / bom 必须恰好给一个。
@@ -1041,9 +1029,9 @@ def create_rag_anything_routes(
                     ),
                 )
 
-            # AI: 双路查重：按业务 doc_id 查一次，按引用来源 file_source 再查一次。
-            doc_id = request.doc_id
-            existing = await rag.doc_status.get_by_id(doc_id)
+            # AI: 双路查重：按业务 unique_id 查一次，按引用来源 file_source 再查一次。
+            unique_id = request.unique_id
+            existing = await rag.doc_status.get_by_id(unique_id)
             existing_by_path = None
             try:
                 existing_by_path = await rag.doc_status.get_doc_by_file_path(
@@ -1057,18 +1045,18 @@ def create_rag_anything_routes(
                 return RAGAnythingIngestResponse(
                     status="duplicated",
                     message=(
-                        f"Document '{doc_id}' already exists "
+                        f"Document '{unique_id}' already exists "
                         f"(status: {found.get('status', 'unknown')}). "
                         "Use mode='replace' to overwrite."
                     ),
                     track_id=found.get("track_id") or "",
-                    doc_id=doc_id,
+                    unique_id=unique_id,
                 )
 
-            # AI: replace 语义：先删旧文档再入库，避免同一 doc_id 出现重复块。
+            # AI: replace 语义：先删旧文档再入库，避免同一 unique_id 出现重复块。
             if request.mode == "replace" and existing:
-                logger.info(f"[raganything] replace: deleting existing {doc_id}")
-                await rag.adelete_by_doc_id(doc_id)
+                logger.info(f"[raganything] replace: deleting existing {unique_id}")
+                await rag.adelete_by_doc_id(unique_id)
 
             try:
                 # AI: 借入库时机做一次暂存目录清理（TTL 默认 7 天），失败不影响主流程。
@@ -1088,7 +1076,7 @@ def create_rag_anything_routes(
                     rag_anything,
                     request.content_list,
                     request.file_source,
-                    doc_id,
+                    unique_id,
                     track_id,
                 )
             elif has_bom:
@@ -1096,7 +1084,7 @@ def create_rag_anything_routes(
                     _ingest_bom_job,
                     rag,
                     request.bom,
-                    doc_id,
+                    unique_id,
                     request.file_source,
                     track_id,
                 )
@@ -1106,18 +1094,18 @@ def create_rag_anything_routes(
                     rag,
                     request.markdown,
                     request.file_source,
-                    doc_id,
+                    unique_id,
                     track_id,
                 )
 
             return RAGAnythingIngestResponse(
                 status="success",
                 message=(
-                    f"Document '{doc_id}' queued for ingestion. "
+                    f"Document '{unique_id}' queued for ingestion. "
                     "Processing continues in the background."
                 ),
                 track_id=track_id,
-                doc_id=doc_id,
+                unique_id=unique_id,
             )
         except HTTPException:
             raise
