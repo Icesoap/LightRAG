@@ -24,7 +24,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from lightrag.api.utils_api import get_combined_auth_dependency
@@ -75,6 +75,37 @@ class RAGAnythingQueryRequest(BaseModel):
             "to the VLM in vlm_enhanced mode."
         ),
     )
+    metadata_filter: dict | None = Field(
+        default=None,
+        description=(
+            "Optional filter on filterable document metadata (source_company/"
+            "product_model/doc_type/doc_version), e.g. {\"source_company\": "
+            "[\"A公司\"]}."
+        ),
+    )
+
+    @field_validator("metadata_filter")
+    @classmethod
+    def metadata_filter_check(cls, value):
+        if value is None:
+            return value
+        from lightrag.constants import METADATA_FILTER_KEYS
+
+        for key, raw in value.items():
+            if key not in METADATA_FILTER_KEYS:
+                raise ValueError(
+                    f"Unsupported metadata_filter key '{key}'. "
+                    f"Allowed: {', '.join(METADATA_FILTER_KEYS)}"
+                )
+            values = raw if isinstance(raw, list) else [raw]
+            if not values or not all(
+                isinstance(v, (str, int, float, bool)) for v in values
+            ):
+                raise ValueError(
+                    f"metadata_filter['{key}'] must be a scalar or a non-empty "
+                    "list of scalars"
+                )
+        return value
 
 
 # AI: 查询响应：仅返回最终答案文本。
@@ -151,7 +182,26 @@ class RAGAnythingIngestRequest(BaseModel):
         default="append",
         description="append (skip if exists) or replace (delete old unique_id first)",
     )
+    metadata: dict[str, str | int | float | bool] | None = Field(
+        default=None,
+        description=(
+            "Optional source metadata (scalar values only), e.g. source_company/"
+            "product_model/doc_type/doc_version. Merged into chunk records, graph "
+            "properties and doc_status; the keys listed in METADATA_FILTER_KEYS "
+            "are also searchable via query metadata_filter."
+        ),
+    )
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("metadata")
+    @classmethod
+    def metadata_keys_not_empty(cls, value):
+        if value is None:
+            return value
+        for key in value:
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("metadata keys must be non-empty strings")
+        return value
 
 
 # AI: 入库响应：success / duplicated / failure 三态，均带 track_id 便于追踪。
@@ -378,9 +428,76 @@ async def _process_parse_job(
             )
 
 
+# AI: 有效 metadata：bom.metadata 打底，请求顶层 metadata 覆盖（仅标量值）。
+def _effective_metadata(request: RAGAnythingIngestRequest) -> dict:
+    merged: dict = {}
+    if isinstance(request.bom, dict):
+        bom_meta = request.bom.get("metadata")
+        if isinstance(bom_meta, dict):
+            merged.update(
+                {
+                    k: v
+                    for k, v in bom_meta.items()
+                    if isinstance(v, (str, int, float, bool))
+                }
+            )
+    if request.metadata:
+        merged.update(request.metadata)
+    return merged
+
+
+# AI: 把入库 metadata 合并进 doc_status 行（管线中途会重置 metadata 字段，终态统一回写）。
+async def _set_doc_status_metadata(rag, doc_id: str, metadata: dict) -> None:
+    if not metadata:
+        return
+    try:
+        row = await rag.doc_status.get_by_id(doc_id)
+        if not row:
+            return
+        current = row.get("metadata") if isinstance(row, dict) else None
+        merged = dict(current) if isinstance(current, dict) else {}
+        merged.update(metadata)
+        updated = {**row, "metadata": merged}
+        updated.pop("_id", None)
+        await rag.doc_status.upsert({doc_id: updated})
+    except Exception as e:
+        logger.warning(f"[raganything] set doc_status metadata failed {doc_id}: {e}")
+
+
+# AI: content_list 路径无法把 metadata 传进第三方 insert_content_list，
+# AI: 入库完成后回写 chunk 记录（KV + chunks_vdb）。
+async def _attach_doc_metadata(rag, doc_id: str, metadata: dict) -> None:
+    if not metadata:
+        return
+    try:
+        row = await rag.doc_status.get_by_id(doc_id)
+        chunk_ids = list((row or {}).get("chunks_list") or [])
+        if not chunk_ids:
+            return
+        records = await rag.text_chunks.get_by_ids(chunk_ids)
+        updated: dict[str, dict] = {}
+        for chunk_id, record in zip(chunk_ids, records):
+            if not record:
+                continue
+            entry = {k: v for k, v in record.items() if k != "_id"}
+            entry.update(metadata)
+            updated[chunk_id] = entry
+        if updated:
+            await rag.text_chunks.upsert(updated)
+            await rag.chunks_vdb.upsert(updated)
+    except Exception as e:
+        logger.warning(f"[raganything] attach metadata failed {doc_id}: {e}")
+
+
 # AI: 入库任务（content_list 路径）：审核过的结构化块交给 RAGAnything 写入图/向量库。
 async def _ingest_content_list_job(
-    rag_anything, content_list, file_source: str, doc_id: str, track_id: str
+    rag_anything,
+    rag,
+    content_list,
+    file_source: str,
+    doc_id: str,
+    track_id: str,
+    metadata: dict | None = None,
 ) -> None:
     try:
         logger.info(
@@ -389,6 +506,8 @@ async def _ingest_content_list_job(
         await rag_anything.insert_content_list(
             content_list, file_path=file_source, doc_id=doc_id
         )
+        await _attach_doc_metadata(rag, doc_id, metadata or {})
+        await _set_doc_status_metadata(rag, doc_id, metadata or {})
         logger.info(f"[raganything] ingest content_list done doc_id={doc_id}")
     except asyncio.CancelledError:
         raise
@@ -399,22 +518,26 @@ async def _ingest_content_list_job(
         logger.error(traceback.format_exc())
 
 
-# AI: 入库任务（markdown 路径）：纯文本走 insert_text_content -> LightRAG.ainsert。
+# AI: 入库任务（markdown 路径）：纯文本走 LightRAG.ainsert。
 async def _ingest_markdown_job(
-    rag, markdown: str, file_source: str, doc_id: str, track_id: str
+    rag,
+    markdown: str,
+    file_source: str,
+    doc_id: str,
+    track_id: str,
+    metadata: dict | None = None,
 ) -> None:
-    try:
-        from raganything.utils import insert_text_content
-    except Exception as e:
-        logger.error(f"[raganything] import insert_text_content failed: {e}")
-        return
     try:
         logger.info(
             f"[raganything] ingest markdown doc_id={doc_id} track_id={track_id}"
         )
-        await insert_text_content(
-            rag, input=markdown, ids=doc_id, file_paths=file_source
+        await rag.ainsert(
+            input=markdown,
+            ids=doc_id,
+            file_paths=file_source,
+            metadata=metadata or None,
         )
+        await _set_doc_status_metadata(rag, doc_id, metadata or {})
         logger.info(f"[raganything] ingest markdown done doc_id={doc_id}")
     except asyncio.CancelledError:
         raise
@@ -426,19 +549,48 @@ async def _ingest_markdown_job(
 # AI: BOM 树（nodes/edges/metadata）-> insert_custom_kg 所需的 custom_kg。
 # AI: 每个节点落一个 chunk 保证溯源；entity/relation 的 source_id 指向唯一 chunk。
 def _bom_to_custom_kg(
-    bom: dict, doc_id: str, file_source: str
+    bom: dict, doc_id: str, file_source: str, metadata: dict | None = None
 ) -> tuple[dict, list[str], list[str], list[list[str]], str, int]:
     nodes = list(bom.get("nodes") or [])
     edges = bom.get("edges") or []
-    metadata = bom.get("metadata") or {}
     if not nodes:
         raise ValueError("bom.nodes must be a non-empty list")
 
     node_by_id: dict[str, dict] = {str(n["unique_id"]): n for n in nodes}
 
-    # AI: metadata 的标量键（source_company / product_model 等）合并进节点供透传。
+    # AI: metadata 的标量键（source_company / product_model 等）合并进
+    # AI: chunk / entity / relationship，供图属性与 Milvus 过滤使用。
     meta_scalars = {
-        k: v for k, v in metadata.items() if isinstance(v, (str, int, float, bool))
+        k: v
+        for k, v in (metadata or {}).items()
+        if isinstance(v, (str, int, float, bool))
+    }
+    chunk_meta = {
+        k: v
+        for k, v in meta_scalars.items()
+        if k
+        not in {"content", "source_id", "chunk_order_index", "file_path", "full_doc_id"}
+    }
+    entity_meta = {
+        k: v
+        for k, v in meta_scalars.items()
+        if k
+        not in {"entity_name", "entity_type", "description", "source_id", "file_path"}
+    }
+    relation_meta = {
+        k: v
+        for k, v in meta_scalars.items()
+        if k
+        not in {
+            "src_id",
+            "tgt_id",
+            "description",
+            "keywords",
+            "weight",
+            "source_id",
+            "file_path",
+            "position",
+        }
     }
 
     chunks: list[dict] = []
@@ -462,6 +614,7 @@ def _bom_to_custom_kg(
                 "source_id": node_id,
                 "chunk_order_index": idx,
                 "file_path": file_source,
+                **chunk_meta,
             }
         )
         chunk_ids.append(compute_mdhash_id(content, prefix="chunk-"))
@@ -474,7 +627,7 @@ def _bom_to_custom_kg(
             "source_id": node_id,
             "file_path": file_source,
         }
-        entity.update(meta_scalars)
+        entity.update(entity_meta)
         entities.append(entity)
         entity_names.append(node_id)
 
@@ -503,6 +656,7 @@ def _bom_to_custom_kg(
         # AI: position 原样透传，由 insert_custom_kg 落到图边属性。
         if edge.get("position") is not None:
             rel["position"] = edge["position"]
+        rel.update(relation_meta)
         relationships.append(rel)
         relation_pairs.append([child, parent])
 
@@ -518,7 +672,12 @@ def _bom_to_custom_kg(
 # AI: 入库任务（bom 路径）：结构化 BOM 走 insert_custom_kg；再补登记
 # doc_status/full_entities/full_relations，使 append 查重与 replace 覆盖生效。
 async def _ingest_bom_job(
-    rag, bom: dict, doc_id: str, file_source: str, track_id: str
+    rag,
+    bom: dict,
+    doc_id: str,
+    file_source: str,
+    track_id: str,
+    metadata: dict | None = None,
 ) -> None:
     try:
         (
@@ -528,7 +687,7 @@ async def _ingest_bom_job(
             relation_pairs,
             summary,
             summary_len,
-        ) = _bom_to_custom_kg(bom, doc_id, file_source)
+        ) = _bom_to_custom_kg(bom, doc_id, file_source, metadata)
         logger.info(
             f"[raganything] ingest bom doc_id={doc_id} track_id={track_id} "
             f"nodes={len(entity_names)} edges={len(relation_pairs)}"
@@ -548,6 +707,7 @@ async def _ingest_bom_job(
                     "track_id": track_id,
                     "created_at": now_iso,
                     "updated_at": now_iso,
+                    "metadata": dict(metadata or {}),
                 }
             }
         )
@@ -738,6 +898,8 @@ def create_rag_anything_routes(
                 kwargs["vlm_enhanced"] = request.vlm_enhanced
             if request.chunk_top_k is not None:
                 kwargs["chunk_top_k"] = request.chunk_top_k
+            if request.metadata_filter:
+                kwargs["metadata_filter"] = request.metadata_filter
 
             # The VLM-enhanced path feeds LightRAG's full RAG prompt (entities +
             # relations + chunks) plus images to a small-context local model.
@@ -1068,16 +1230,20 @@ def create_rag_anything_routes(
                 logger.warning(f"[raganything] staging prune skipped: {prune_error}")
 
             track_id = generate_track_id("raganything")
+            # AI: 有效 metadata：bom.metadata 打底 + 请求顶层 metadata 覆盖。
+            metadata = _effective_metadata(request)
             # AI: 按入参类型选择后台任务：结构化 BOM 走 insert_custom_kg，
             # 结构化块走 RAGAnything，纯文本直接走 LightRAG。
             if has_content_list:
                 background_tasks.add_task(
                     _ingest_content_list_job,
                     rag_anything,
+                    rag,
                     request.content_list,
                     request.file_source,
                     unique_id,
                     track_id,
+                    metadata,
                 )
             elif has_bom:
                 background_tasks.add_task(
@@ -1087,6 +1253,7 @@ def create_rag_anything_routes(
                     unique_id,
                     request.file_source,
                     track_id,
+                    metadata,
                 )
             else:
                 background_tasks.add_task(
@@ -1096,6 +1263,7 @@ def create_rag_anything_routes(
                     request.file_source,
                     unique_id,
                     track_id,
+                    metadata,
                 )
 
             return RAGAnythingIngestResponse(

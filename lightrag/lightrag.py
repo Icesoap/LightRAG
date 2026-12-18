@@ -94,7 +94,7 @@ from lightrag.operate import (
     naive_query,
     rebuild_knowledge_from_chunks,
 )
-from lightrag.constants import GRAPH_FIELD_SEP
+from lightrag.constants import GRAPH_FIELD_SEP, METADATA_FILTER_KEYS
 from lightrag.utils import (
     Tokenizer,
     TiktokenTokenizer,
@@ -717,19 +717,22 @@ class LightRAG:
             namespace=NameSpace.VECTOR_STORE_ENTITIES,
             workspace=self.workspace,
             embedding_func=self.embedding_func,
-            meta_fields={"entity_name", "source_id", "content", "file_path"},
+            meta_fields={"entity_name", "source_id", "content", "file_path"}
+            | set(METADATA_FILTER_KEYS),
         )
         self.relationships_vdb: BaseVectorStorage = self.vector_db_storage_cls(  # type: ignore
             namespace=NameSpace.VECTOR_STORE_RELATIONSHIPS,
             workspace=self.workspace,
             embedding_func=self.embedding_func,
-            meta_fields={"src_id", "tgt_id", "source_id", "content", "file_path"},
+            meta_fields={"src_id", "tgt_id", "source_id", "content", "file_path"}
+            | set(METADATA_FILTER_KEYS),
         )
         self.chunks_vdb: BaseVectorStorage = self.vector_db_storage_cls(  # type: ignore
             namespace=NameSpace.VECTOR_STORE_CHUNKS,
             workspace=self.workspace,
             embedding_func=self.embedding_func,
-            meta_fields={"full_doc_id", "content", "file_path"},
+            meta_fields={"full_doc_id", "content", "file_path"}
+            | set(METADATA_FILTER_KEYS),
         )
 
         # Initialize document status storage
@@ -1246,6 +1249,7 @@ class LightRAG:
         ids: str | list[str] | None = None,
         file_paths: str | list[str] | None = None,
         track_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> str:
         """Async Insert documents with checkpoint support
 
@@ -1266,7 +1270,9 @@ class LightRAG:
         if track_id is None:
             track_id = generate_track_id("insert")
 
-        await self.apipeline_enqueue_documents(input, ids, file_paths, track_id)
+        await self.apipeline_enqueue_documents(
+            input, ids, file_paths, track_id, metadata
+        )
         await self.apipeline_process_enqueue_documents(
             split_by_character, split_by_character_only
         )
@@ -1351,6 +1357,7 @@ class LightRAG:
         ids: list[str] | None = None,
         file_paths: str | list[str] | None = None,
         track_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> str:
         """
         Pipeline for Processing Documents
@@ -1365,6 +1372,7 @@ class LightRAG:
             ids: list of unique document IDs, if not provided, MD5 hash IDs will be generated
             file_paths: list of file paths corresponding to each document, used for citation
             track_id: tracking ID for monitoring processing status, if not provided, will be generated with "enqueue" prefix
+            metadata: optional scalar metadata copied onto every chunk of the document
 
         Returns:
             str: tracking ID for monitoring processing status
@@ -1446,6 +1454,7 @@ class LightRAG:
                     "file_path"
                 ],  # Store file path in document status
                 "track_id": track_id,  # Store track_id in document status
+                "metadata": dict(metadata) if metadata else {},
             }
             for id_, content_data in contents.items()
         }
@@ -1987,6 +1996,25 @@ class LightRAG:
                                     f"got {type(chunking_result)}"
                                 )
 
+                            # Copy scalar document metadata onto every chunk so it
+                            # lands in text_chunks and chunks_vdb (filterable keys).
+                            chunk_metadata = {
+                                _k: _v
+                                for _k, _v in (
+                                    getattr(status_doc, "metadata", None) or {}
+                                ).items()
+                                if isinstance(_v, (str, int, float, bool))
+                                and _k
+                                not in {
+                                    "content",
+                                    "full_doc_id",
+                                    "file_path",
+                                    "tokens",
+                                    "chunk_order_index",
+                                    "llm_cache_list",
+                                }
+                            }
+
                             # Build chunks dictionary
                             chunks: dict[str, Any] = {
                                 compute_mdhash_id(dp["content"], prefix="chunk-"): {
@@ -1994,6 +2022,7 @@ class LightRAG:
                                     "full_doc_id": doc_id,
                                     "file_path": file_path,  # Add file path to each chunk
                                     "llm_cache_list": [],  # Initialize empty LLM cache list for each chunk
+                                    **chunk_metadata,
                                 }
                                 for dp in chunking_result
                             }
@@ -2403,6 +2432,15 @@ class LightRAG:
         # Keys consumed by this method; any other scalar keys supplied by the
         # caller are passed through as graph node/edge properties (e.g.
         # source_company, product_model, qty, rev, position).
+        _chunk_reserved = {
+            "content",
+            "source_id",
+            "tokens",
+            "chunk_order_index",
+            "full_doc_id",
+            "file_path",
+            "status",
+        }
         _entity_reserved = {
             "entity_name",
             "entity_type",
@@ -2449,6 +2487,13 @@ class LightRAG:
                     "file_path": file_path,
                     "status": DocStatus.PROCESSED,
                 }
+                # Passthrough caller-supplied scalar attributes (e.g.
+                # source_company) so filterable metadata reaches chunks_vdb.
+                for _k, _v in chunk_data.items():
+                    if _k not in _chunk_reserved and isinstance(
+                        _v, (str, int, float, bool)
+                    ):
+                        chunk_entry[_k] = _v
                 all_chunks_data[chunk_id] = chunk_entry
                 chunk_to_source_map[source_id] = chunk_id
                 update_storage = True
@@ -2568,6 +2613,11 @@ class LightRAG:
                     "file_path": file_path,
                     "created_at": int(time.time()),
                 }
+                for _k, _v in relationship_data.items():
+                    if _k not in _relationship_reserved and isinstance(
+                        _v, (str, int, float, bool)
+                    ):
+                        edge_data[_k] = _v
                 all_relationships_data.append(edge_data)
                 update_storage = True
 
@@ -2580,6 +2630,13 @@ class LightRAG:
                     "description": dp["description"],
                     "entity_type": dp["entity_type"],
                     "file_path": dp.get("file_path", "custom_kg"),
+                    **{
+                        _k: _v
+                        for _k, _v in dp.items()
+                        if _k
+                        not in _entity_reserved | {"content", "entity_name"}
+                        and isinstance(_v, (str, int, float, bool))
+                    },
                 }
                 for dp in all_entities_data
             }
@@ -2596,6 +2653,12 @@ class LightRAG:
                     "description": dp["description"],
                     "weight": dp["weight"],
                     "file_path": dp.get("file_path", "custom_kg"),
+                    **{
+                        _k: _v
+                        for _k, _v in dp.items()
+                        if _k not in _relationship_reserved | {"content"}
+                        and isinstance(_v, (str, int, float, bool))
+                    },
                 }
                 for dp in all_relationships_data
             }

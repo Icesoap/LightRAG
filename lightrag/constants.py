@@ -118,3 +118,21 @@ DEFAULT_OLLAMA_MODEL_TAG = "latest"
 DEFAULT_OLLAMA_MODEL_SIZE = 7365960935
 DEFAULT_OLLAMA_CREATED_AT = "2024-01-15T00:00:00Z"
 DEFAULT_OLLAMA_DIGEST = "sha256:lightrag"
+
+# Document metadata keys stored as Milvus VARCHAR columns; usable as
+# query-time filters via QueryParam.metadata_filter.
+METADATA_FILTER_KEYS = (
+    "source_company",
+    "product_model",
+    "doc_type",
+    "doc_version",
+)
+
+# Milvus varchar max_length per filterable metadata key.
+METADATA_FILTER_MAX_LENGTH = {
+    "source_company": 255,
+    "product_model": 128,
+    "doc_type": 128,
+    "doc_version": 128,
+}
+

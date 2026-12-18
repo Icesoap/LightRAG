@@ -1,11 +1,16 @@
 import asyncio
+import json
 import os
 from typing import Any, final, Optional, Dict
 from dataclasses import dataclass, fields
 import numpy as np
 from lightrag.utils import logger, compute_mdhash_id
 from ..base import BaseVectorStorage
-from ..constants import DEFAULT_MAX_FILE_PATH_LENGTH
+from ..constants import (
+    DEFAULT_MAX_FILE_PATH_LENGTH,
+    METADATA_FILTER_KEYS,
+    METADATA_FILTER_MAX_LENGTH,
+)
 from ..kg.shared_storage import get_data_init_lock
 import pipmaster as pm
 
@@ -327,9 +332,24 @@ class MilvusIndexConfig:
         }
 
 
+def _metadata_filter_fields() -> list[FieldSchema]:
+    """Nullable VARCHAR columns for filterable document metadata keys."""
+    return [
+        FieldSchema(
+            name=key,
+            dtype=DataType.VARCHAR,
+            max_length=METADATA_FILTER_MAX_LENGTH.get(key, 128),
+            nullable=True,
+        )
+        for key in METADATA_FILTER_KEYS
+    ]
+
+
 @final
 @dataclass
 class MilvusVectorDBStorage(BaseVectorStorage):
+    supports_metadata_filter = True
+
     def _get_milvus_connection_kwargs(self, include_db_name: bool = True) -> dict:
         """Build Milvus connection kwargs from .env/config."""
         connection_kwargs = {
@@ -434,6 +454,7 @@ class MilvusVectorDBStorage(BaseVectorStorage):
                     max_length=DEFAULT_MAX_FILE_PATH_LENGTH,
                     nullable=True,
                 ),
+                *_metadata_filter_fields(),
             ]
             description = "LightRAG entities vector storage"
 
@@ -451,6 +472,7 @@ class MilvusVectorDBStorage(BaseVectorStorage):
                     max_length=DEFAULT_MAX_FILE_PATH_LENGTH,
                     nullable=True,
                 ),
+                *_metadata_filter_fields(),
             ]
             description = "LightRAG relationships vector storage"
 
@@ -468,6 +490,7 @@ class MilvusVectorDBStorage(BaseVectorStorage):
                     max_length=DEFAULT_MAX_FILE_PATH_LENGTH,
                     nullable=True,
                 ),
+                *_metadata_filter_fields(),
             ]
             description = "LightRAG chunks vector storage"
 
@@ -548,6 +571,23 @@ class MilvusVectorDBStorage(BaseVectorStorage):
             logger.info(
                 f"[{self.workspace}] Could not create {field_name} index using fallback method: {e}"
             )
+
+    def _create_inverted_index(self, field_name: str):
+        """Create an INVERTED scalar index, preferring IndexParams."""
+        try:
+            index_params = self._get_index_params()
+            if index_params is not None:
+                index_params.add_index(field_name=field_name, index_type="INVERTED")
+                self._client.create_index(
+                    collection_name=self.final_namespace, index_params=index_params
+                )
+            else:
+                self._create_scalar_index_fallback(field_name, "INVERTED")
+        except Exception as e:
+            logger.debug(
+                f"[{self.workspace}] IndexParams method failed for {field_name}: {e}"
+            )
+            self._create_scalar_index_fallback(field_name, "INVERTED")
 
     def _create_indexes_after_collection(self):
         """Create indexes after collection is created"""
@@ -668,6 +708,11 @@ class MilvusVectorDBStorage(BaseVectorStorage):
                     self._create_scalar_index_fallback("tgt_id", "INVERTED")
                 elif self.namespace.endswith("chunks"):
                     self._create_scalar_index_fallback("full_doc_id", "INVERTED")
+
+            # Scalar indexes on filterable metadata columns
+            if self.namespace.endswith(("entities", "relationships", "chunks")):
+                for metadata_key in METADATA_FILTER_KEYS:
+                    self._create_inverted_index(metadata_key)
 
             logger.info(
                 f"[{self.workspace}] Created indexes for collection: {self.namespace}"
@@ -1137,6 +1182,53 @@ class MilvusVectorDBStorage(BaseVectorStorage):
                         f"[{self.workspace}] Failed to close query iterator: {close_error}"
                     )
 
+    def _ensure_metadata_fields(self):
+        """Add missing filterable metadata columns to an existing collection."""
+        if not self.namespace.endswith(("entities", "relationships", "chunks")):
+            return
+        try:
+            collection_info = self._client.describe_collection(self.final_namespace)
+        except Exception as e:
+            logger.warning(
+                f"[{self.workspace}] describe_collection failed before metadata field check: {e}"
+            )
+            return
+        existing = {f.get("name") for f in collection_info.get("fields", [])}
+        for key in METADATA_FILTER_KEYS:
+            if key in existing:
+                continue
+            try:
+                self._client.add_collection_field(
+                    collection_name=self.final_namespace,
+                    field_name=key,
+                    data_type=DataType.VARCHAR,
+                    max_length=METADATA_FILTER_MAX_LENGTH.get(key, 128),
+                    nullable=True,
+                )
+                logger.info(
+                    f"[{self.workspace}] Added metadata field '{key}' to collection {self.final_namespace}"
+                )
+            except Exception as e:
+                logger.warning(
+                    f"[{self.workspace}] Could not add metadata field '{key}' to "
+                    f"collection {self.final_namespace}: {e}. Metadata filtering on "
+                    f"'{key}' requires recreating the collection."
+                )
+                continue
+            try:
+                index_params = self._get_index_params()
+                if index_params is not None:
+                    index_params.add_index(field_name=key, index_type="INVERTED")
+                    self._client.create_index(
+                        collection_name=self.final_namespace, index_params=index_params
+                    )
+                else:
+                    self._create_scalar_index_fallback(key, "INVERTED")
+            except Exception as e:
+                logger.warning(
+                    f"[{self.workspace}] Could not create index for metadata field '{key}': {e}"
+                )
+
     def _validate_collection_compatibility(self):
         """Validate existing collection's dimension and schema compatibility"""
         try:
@@ -1147,6 +1239,9 @@ class MilvusVectorDBStorage(BaseVectorStorage):
 
             # 2. Check schema compatibility
             self._check_schema_compatibility(collection_info)
+
+            # 3. Add filterable metadata columns to pre-existing collections
+            self._ensure_metadata_fields()
 
             logger.info(
                 f"[{self.workspace}] VectorDB Collection '{self.namespace}' compatibility validation passed"
@@ -1491,8 +1586,30 @@ class MilvusVectorDBStorage(BaseVectorStorage):
         )
         return results
 
+    @staticmethod
+    def _build_metadata_filter_expr(metadata_filter: dict[str, Any]) -> str:
+        """Translate QueryParam.metadata_filter into a Milvus boolean expression."""
+        parts = []
+        for key, value in metadata_filter.items():
+            if key not in METADATA_FILTER_KEYS:
+                raise ValueError(f"Unsupported metadata filter key: {key}")
+            values = value if isinstance(value, (list, tuple, set)) else [value]
+            values = [str(v) for v in values if v is not None and str(v) != ""]
+            if not values:
+                continue
+            literals = [json.dumps(v, ensure_ascii=False) for v in values]
+            if len(literals) == 1:
+                parts.append(f"{key} == {literals[0]}")
+            else:
+                parts.append(f"{key} in [{', '.join(literals)}]")
+        return " and ".join(parts)
+
     async def query(
-        self, query: str, top_k: int, query_embedding: list[float] = None
+        self,
+        query: str,
+        top_k: int,
+        query_embedding: list[float] = None,
+        metadata_filter: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         # Ensure collection is loaded before querying
         self._ensure_collection_loaded()
@@ -1520,12 +1637,19 @@ class MilvusVectorDBStorage(BaseVectorStorage):
             },
         }
 
+        search_kwargs: dict[str, Any] = {}
+        if metadata_filter:
+            expr = self._build_metadata_filter_expr(metadata_filter)
+            if expr:
+                search_kwargs["filter"] = expr
+
         results = self._client.search(
             collection_name=self.final_namespace,
             data=embedding,
             limit=top_k,
             output_fields=output_fields,
             search_params=search_params,
+            **search_kwargs,
         )
         return [
             {

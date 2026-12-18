@@ -110,6 +110,40 @@ class QueryRequest(BaseModel):
         description="If True, enables streaming output for real-time responses. Only affects /query/stream endpoint.",
     )
 
+    metadata_filter: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "Optional filter on filterable document metadata (source_company/"
+            "product_model/doc_type/doc_version), e.g. {\"source_company\": "
+            "[\"A公司\"]}. Requires a vector backend supporting metadata filters."
+        ),
+    )
+
+    @field_validator("metadata_filter", mode="after")
+    @classmethod
+    def metadata_filter_check(
+        cls, value: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        if value is None:
+            return value
+        from lightrag.constants import METADATA_FILTER_KEYS
+
+        for key, raw in value.items():
+            if key not in METADATA_FILTER_KEYS:
+                raise ValueError(
+                    f"Unsupported metadata_filter key '{key}'. "
+                    f"Allowed: {', '.join(METADATA_FILTER_KEYS)}"
+                )
+            values = raw if isinstance(raw, list) else [raw]
+            if not values or not all(
+                isinstance(v, (str, int, float, bool)) for v in values
+            ):
+                raise ValueError(
+                    f"metadata_filter['{key}'] must be a scalar or a non-empty "
+                    "list of scalars"
+                )
+        return value
+
     @field_validator("query", mode="after")
     @classmethod
     def query_strip_after(cls, query: str) -> str:

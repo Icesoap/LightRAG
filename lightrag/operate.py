@@ -3471,6 +3471,19 @@ async def extract_keywords_only(
     return hl_keywords, ll_keywords
 
 
+def _vdb_metadata_filter_kwargs(vdb, query_param: QueryParam) -> dict:
+    """Extra kwargs for vdb.query() when the query requests metadata filtering."""
+    metadata_filter = getattr(query_param, "metadata_filter", None)
+    if not metadata_filter:
+        return {}
+    if not getattr(vdb, "supports_metadata_filter", False):
+        raise ValueError(
+            "metadata_filter requires a vector storage backend that supports "
+            "metadata filtering (e.g. MilvusVectorDBStorage)"
+        )
+    return {"metadata_filter": metadata_filter}
+
+
 async def _get_vector_context(
         query: str,
         chunks_vdb: BaseVectorStorage,
@@ -3498,7 +3511,10 @@ async def _get_vector_context(
         cosine_threshold = chunks_vdb.cosine_better_than_threshold
 
         results = await chunks_vdb.query(
-            query, top_k=search_top_k, query_embedding=query_embedding
+            query,
+            top_k=search_top_k,
+            query_embedding=query_embedding,
+            **_vdb_metadata_filter_kwargs(chunks_vdb, query_param),
         )
         if not results:
             logger.info(
@@ -4392,7 +4408,10 @@ async def _get_node_data(
     # 1️⃣ 向量检索：在实体向量库中查找与查询最相似的实体
     # 支持预计算向量传入，避免重复计算
     results = await entities_vdb.query(
-        query, top_k=query_param.top_k, query_embedding=query_embedding
+        query,
+        top_k=query_param.top_k,
+        query_embedding=query_embedding,
+        **_vdb_metadata_filter_kwargs(entities_vdb, query_param),
     )
 
     # 无检索结果时直接返回空列表
@@ -4681,7 +4700,10 @@ async def _get_edge_data(
     )
 
     results = await relationships_vdb.query(
-        keywords, top_k=query_param.top_k, query_embedding=query_embedding
+        keywords,
+        top_k=query_param.top_k,
+        query_embedding=query_embedding,
+        **_vdb_metadata_filter_kwargs(relationships_vdb, query_param),
     )
 
     if not len(results):

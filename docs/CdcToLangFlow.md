@@ -234,10 +234,10 @@ flow 内部：按 `file_path` 取文件 → 解析为 `content_list` / `markdown
 
 ```
 POST /raganything/ingest   Header: X-API-Key: <LIGHTRAG_API_KEY>
-Body: {content_list|markdown|bom, unique_id, file_source, mode: "replace"}
+Body: {content_list|markdown|bom, unique_id, file_source, mode: "replace", metadata?: {...}}
 ```
 
-**兼容性**：`RAGAnythingIngestRequest` 为 `extra="forbid"`，不接受 `content_hash/metadata/intent`。首期把追溯信息编码进 `file_source`：
+**兼容性**：`RAGAnythingIngestRequest` 为 `extra="forbid"`：除 `unique_id/file_source/mode/metadata` 与内容三选一外，其余字段（`content_hash/intent/event_id/op/...`）一律 422。可选的 `metadata`（值仅标量）已可用：`source_company/product_model/doc_type/doc_version` 4 个键可被查询侧 `metadata_filter` 过滤，其余键仅随记录保存。`content_hash/intent` 仍不收，追溯信息编码进 `file_source`：
 
 ```
 cdc://erp_oracle/APP/DOCUMENTS/DOC-123?hash=sha256:...&v=12
@@ -295,7 +295,7 @@ Oracle 与 SQL Server 的 preflight 脚本见 `cdc/sql/oracle-preflight.sql`、`
 |---|---|---|
 | A（首期推荐） | `content_hash/version/source` 编码进 `file_source`；flow 内剥离非 ingest 字段 | 零后端改动 |
 | B | 元数据放 flow 内部变量/外部表，ingest 只收 `unique_id/file_source/mode` | 零后端改动 |
-| C（可选） | 给 `RAGAnythingIngestRequest` 加可选 `content_hash/metadata/intent`，落 `doc_status.metadata`，hash 相同提前返回 `duplicated` | 小，需回归 |
+| C（可选） | 给 `RAGAnythingIngestRequest` 加可选 `metadata`（`source_company/product_model/doc_type/doc_version` 等标量）→ 已实现；仍余 `content_hash/intent`（hash 相同提前返回 `duplicated`） | 小，需回归 |
 
 另两个必须知晓的行为：
 - ingest 2xx 仅代表入队；

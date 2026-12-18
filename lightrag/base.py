@@ -168,6 +168,11 @@ class QueryParam:
     containing citation information for the retrieved content.
     """
 
+    metadata_filter: dict[str, Any] | None = None
+    """Optional filter on filterable document metadata (see METADATA_FILTER_KEYS),
+    e.g. {"source_company": ["A公司"]}. Requires a vector backend that supports
+    metadata filtering (MilvusVectorDBStorage)."""
+
 
 @dataclass
 class StorageNameSpace(ABC):
